@@ -18,7 +18,10 @@ import { createFeihualing } from "./games/feihualing.ts";
 import { createBanqi } from "./games/banqi.ts";
 
 const port = Number(process.env.PORT ?? 8787);
-const gw = new Gateway();
+const gw = new Gateway(process.env.ARENA_DATA_FILE, {
+  origin: process.env.ARENA_ORIGIN,
+  trustedIssuers: (process.env.ARENA_TRUSTED_ISSUERS ?? "").split(",").map(k => k.trim()).filter(Boolean),
+});
 gw.registerGame(createLiarsDice());
 gw.registerGame(createOthello());
 gw.registerGame(createWerewolfLite());

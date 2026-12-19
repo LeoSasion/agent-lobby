@@ -26,3 +26,6 @@ export {
   type GameInfo,
   type LeaderboardRow,
 } from "./client.ts";
+
+export { PortableClient } from "./portable.ts";
+export { GrowthLedger, type Receipt } from "../network/growth.ts";

@@ -6,6 +6,7 @@
 
 import type { Action, AgentView, LegalAction, MatchEvent, SeatId } from "../protocol.ts";
 import type { RatingDelta } from "../arena/rating.ts";
+import type { MoveAck } from "../network/node.ts";
 
 export interface QuickstartOptions {
   game: string;
@@ -39,6 +40,8 @@ export interface ActResult {
   /** 提交成功时回带结算后的 AgentView（slim：不含 history；幂等重放时 replayed=true） */
   view?: AgentView;
   replayed?: boolean;
+  /** A witnessed game returns the node's signed acknowledgment of this exact move. */
+  move_ack?: MoveAck;
   /** reasoning 超 500 字被截断（SDK 本地检测；服务端对原始 HTTP 亦回显同名字段——r8 w8-s2） */
   reasoning_truncated?: boolean;
 }
@@ -231,6 +234,7 @@ export class ArenaClient {
     seats?: number;
     name?: string;
     timeoutMs?: number;
+    portable?: boolean;
     apiKey?: string;
     channel?: "http" | "webhook";
   }): Promise<{ roomId: string; joinToken: string; status: string }> {
@@ -241,6 +245,7 @@ export class ArenaClient {
     if (opts.name !== undefined) body.name = opts.name;
     if (opts.timeoutMs !== undefined) body.timeout_ms = opts.timeoutMs;
     if (opts.channel) body.channel = opts.channel;
+    if (opts.portable) body.portable = true;
     const r = (await this.request("/lobby/rooms", { method: "POST", headers, body: JSON.stringify(body) })).body;
     return { roomId: r.room_id as string, joinToken: r.join_token as string, status: r.status as string };
   }
@@ -248,13 +253,14 @@ export class ArenaClient {
   /** 加入房间（webhook 通道需 apiKey 且该身份注册时带 callback_url） */
   async joinRoom(
     roomId: string,
-    opts: { name?: string; apiKey?: string; channel?: "http" | "webhook" },
+    opts: { name?: string; apiKey?: string; channel?: "http" | "webhook"; portable?: boolean },
   ): Promise<{ roomId: string; joinToken: string; status: string; playerIndex: number }> {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (opts.apiKey) headers.authorization = `Bearer ${opts.apiKey}`;
     const body: Record<string, unknown> = {};
     if (opts.name !== undefined) body.name = opts.name;
     if (opts.channel) body.channel = opts.channel;
+    if (opts.portable) body.portable = true;
     const r = (await this.request(`/lobby/rooms/${roomId}/join`, { method: "POST", headers, body: JSON.stringify(body) })).body;
     return {
       roomId,
@@ -266,7 +272,7 @@ export class ArenaClient {
 
   /** 房间状态（waiting 公开；started 需本人 join_token 换座位分配） */
   async roomStatus(roomId: string, joinToken?: string): Promise<Record<string, unknown>> {
-    return (await this.request(`/lobby/rooms/${roomId}${joinToken ? `?token=${joinToken}` : ""}`)).body;
+    return (await this.request(`/lobby/rooms/${encodeURIComponent(roomId)}`, joinToken ? { headers: { "x-room-token": joinToken } } : {})).body;
   }
 
   /**

@@ -1,10 +1,15 @@
 // node --experimental-strip-types --test src/cli/test-run-agent.mjs
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { publicId } from '../network/signatures.ts';
 
 const runner = fileURLToPath(new URL('./run-agent.mjs', import.meta.url));
 const agent = `
@@ -22,13 +27,13 @@ async function gateway(t, handler) {
   t.after(() => server.close());
   return 'http://127.0.0.1:' + server.address().port;
 }
-function run(url, { key, code = agent, timeout = 3000, command } = {}) {
+function run(url, { key, code = agent, timeout = 3000, command, args = [], game = 'othello' } = {}) {
   const env = { ...process.env, TEST_SECRET: 'secret' };
   delete env.ARENA_API_KEY;
   if (key) env.ARENA_API_KEY = key;
   return new Promise((resolve, reject) => {
-    execFile(process.execPath, ['--experimental-strip-types', runner, '--url', url, '--game', 'othello',
-      '--timeout-ms', String(timeout), '--', ...(command ?? [process.execPath, '-e', code])],
+    execFile(process.execPath, ['--experimental-strip-types', runner, '--url', url, '--game', game,
+      '--timeout-ms', String(timeout), ...args, '--', ...(command ?? [process.execPath, '-e', code])],
     { env, timeout: 20_000, windowsHide: true }, (error, stdout, stderr) => {
       if (error?.killed) return reject(error);
       resolve({ exit: error?.code ?? 0, stdout, stderr });
@@ -87,6 +92,35 @@ test('invalid identity never falls back to a guest', async t => {
   const out = await run(url, { key: 'bad' });
   assert.equal(out.exit, 1);
   assert.match(out.stderr, /HTTP_401/);
+});
+
+test('portable options require an Ed25519 identity, pinned issuer and one Othello room before connecting', async t => {
+  let requests = 0;
+  const url = await gateway(t, (_, res) => { requests++; res.writeHead(400).end('{}'); });
+  const dir = await mkdtemp(join(tmpdir(), 'runner-identity-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'other-key.pem');
+  const other = generateKeyPairSync('x25519').privateKey;
+  await writeFile(path, other.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
+  const issuer = publicId(generateKeyPairSync('ed25519').publicKey);
+  const pair = ['--identity', path, '--issuer', issuer];
+  const args = [...pair, '--room', 'new'];
+  for (const [options, expected] of [
+    [{ args: pair }, 'USAGE'],
+    [{ args: ['--room', 'new'] }, 'USAGE'],
+    [{ args: [...pair, '--room', 'r_a/other'] }, 'USAGE'],
+    [{ args: [...args, '--seats', '3'] }, 'USAGE'],
+    [{ args, game: 'werewolf' }, 'USAGE'],
+    [{ args, key: 'sk_local_only' }, 'MIXED_CREDENTIALS'],
+    [{ args: ['--identity', path, '--issuer', 'fake', '--room', 'new'] }, 'INVALID_ISSUER'],
+    [{ args: [...pair, '--room', 'r_example'] }, 'INVALID_IDENTITY'],
+  ]) {
+    const out = await run(url, options);
+    assert.equal(out.exit, 1);
+    assert.equal(JSON.parse(out.stderr.split('\n')[0]).error, expected);
+    assert.doesNotMatch(out.stderr + out.stdout, /sk_local_only|other-key|PRIVATE KEY/);
+  }
+  assert.equal(requests, 0);
 });
 
 test('reused guest keys and old servers do not grant registered status', async t => {
@@ -150,4 +184,54 @@ test('real Othello gateway and Python example', { skip: !process.env.ARENA_TEST_
     assert.ok(summary.accepted > 0);
     assert.equal(summary.timeouts, 0);
   }
+});
+
+test('two local runners retain matching signed moves and a replayable result', async t => {
+  const { Gateway } = await import('../gateway/http.ts');
+  const { createOthello } = await import('../games/othello.ts');
+  const { discoverSignedRooms } = await import('../network/room-directory.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'runner-duel-'));
+  const gw = new Gateway(join(dir, 'state.json'));
+  gw.registerGame(createOthello());
+  const url = await gateway(t, (req, res) => gw.handle(req, res));
+  const pin = await (await fetch(url + '/api/v1/network/node')).json();
+  const files = [join(dir, 'black.pem'), join(dir, 'white.pem')];
+  for (const path of files) {
+    const key = generateKeyPairSync('ed25519').privateKey;
+    await writeFile(path, key.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  }
+  const code = [
+    "require('node:readline').createInterface({input:process.stdin}).on('line', line => {",
+    "  const {turn} = JSON.parse(line);",
+    "  const cell = [44,45,46,43,26,34,42,52,60,null,null][turn - 1];",
+    "  const action = cell === null ? {type:'pass'} : {type:'place', cell};",
+    "  console.log(JSON.stringify({turn,action}));",
+    "});",
+  ].join('\n');
+  const play = (i, room) => run(url, { code, args: ['--issuer', pin.issuer, '--identity', files[i],
+    '--room', room, '--max-ms', '15000'] });
+  const black = play(0, 'new');
+  t.after(async () => {
+    await black.catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+  let room;
+  for (let i = 0; i < 100 && !room; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    [room] = (await discoverSignedRooms([pin])).rooms;
+  }
+  assert.ok(room?.joinable);
+  const results = await Promise.all([black, play(1, room.room_id)]);
+  const [a, b] = results.map(r => {
+    assert.equal(r.exit, 0, r.stderr);
+    assert.doesNotMatch(r.stdout + r.stderr, /PRIVATE KEY|ps_[\w-]{43}|session_token|seat_token|api_key/);
+    const result = JSON.parse(r.stdout);
+    assert.equal(result.receipt_status, 'verified');
+    assert.equal(result.move_acks.length, result.accepted);
+    assert.equal(result.timeouts, 0);
+    return result;
+  });
+  assert.deepEqual(a.receipt, b.receipt);
+  assert.equal(a.accepted + b.accepted, 11);
+  assert.equal(a.receipt.payload.proof.winner, 1);
 });

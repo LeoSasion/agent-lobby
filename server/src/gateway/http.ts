@@ -29,6 +29,9 @@ import type { RatingDelta, RatingRecord } from "../arena/rating.ts";
 import { houseBotsFor } from "../bots/registry.ts";
 import { WebhookSeatDriver } from "./webhook.ts";
 import { randomId, withTimeout } from "../util.ts";
+import { NetworkError, RoomNode, type MoveAck, type NetworkState } from "../network/node.ts";
+import { normalizeOrigin, parsePublic } from "../network/signatures.ts";
+import { OTHELLO_RULES } from "../network/witness.ts";
 
 /**
  * Webhook 回调地址校验（r47）：只接受 http(s)，默认拒绝回环/私网/链路本地/保留地址，
@@ -146,6 +149,7 @@ export class HttpSeatDriver implements SeatDriver {
 }
 
 interface RunningMatch {
+  witness?: { roomId: string; players: string[] };
   match: Match;
   gameId: string;
   startedAt: number;
@@ -181,6 +185,7 @@ const MAX_LLM_IN_FLIGHT = 20;
 
 /** 多人房间：真人选手按加入顺序定座，满员自动开局（房主可强制开局并 bot 补位） */
 interface RoomPlayer {
+  subject?: string;
   joinToken: string;
   name: string;
   agentId: string;
@@ -194,6 +199,7 @@ interface RoomPlayer {
 }
 
 interface Room {
+  portable?: boolean;
   id: string;
   game: string;
   seats: number;
@@ -224,6 +230,7 @@ interface QueueTicket {
 
 // Local registration records only. Registration conveys no proof of operator independence.
 interface LocalAgent {
+  subject?: string;
   agent_id: string;
   name: string;
   identity_kind?: "guest" | "registered"; // snapshots without this field are legacy
@@ -245,7 +252,7 @@ export class Gateway {
   private ratings = new RatingStore();
   private agentNames = new Map<string, string>();
   /** nonce 重放缓存：key = matchId:seat:nonce —— 跨回合重试返回原成功，不消耗任何回合（真幂等） */
-  private nonceReplay = new Map<string, true>();
+  private nonceReplay = new Map<string, true | MoveAck>();
   /** r15：曾持久化过的对局 id 簿记——404 三态依据（从未存在 / 超窗清理）；纯 id 上限 5000 防膨胀 */
   private knownMatchIds = new Set<string>();
   /** r21 观众竞猜票池（内存态，随对局生命周期；终局后保留供 reveal 查询） */
@@ -258,7 +265,20 @@ export class Gateway {
   private persistTimer: ReturnType<typeof setInterval> | null = null;
   private server: Server | null = null;
 
-  constructor(dataFile?: string) {
+  private origin?: string;
+  private trustedIssuers: readonly string[];
+  private node?: RoomNode;
+  private opening?: Promise<RoomNode>;
+  private networkState?: NetworkState;
+  private bySubject = new Map<string, LocalAgent>();
+  private saving = Promise.resolve();
+  private networkRevision = 0;
+  private savedRevision = 0;
+
+  constructor(dataFile?: string, options: { origin?: string; trustedIssuers?: readonly string[] } = {}) {
+    this.origin = options.origin === undefined ? undefined : normalizeOrigin(options.origin);
+    this.trustedIssuers = [...new Set(options.trustedIssuers ?? [])];
+    for (const key of this.trustedIssuers) parsePublic(key);
     const here = dirname(fileURLToPath(import.meta.url));
     this.dataFile = dataFile ?? join(here, "..", "..", "..", "data", "arena-state.json");
     this.ready = this.loadState();
@@ -306,7 +326,21 @@ export class Gateway {
    *  r15（r13 P0 修复）：在飞对局也落盘为 aborted 快照——此前只存 isFinished，重启后正在进行的对局
    *  无声蒸发（MATCH_NOT_FOUND 无法区分"从未存在/已清理/被中止"）。30s 滚动即留活快照，SIGKILL 至多丢 30s；
    *  SIGTERM 走本方法兜底。进程存活期间对局继续打完时，下次落盘自然覆盖为终局记录（aborted 标记消失）。 */
-  async persistState(): Promise<void> {
+  // Serialize the snapshots so an older write cannot replace newly accepted evidence.
+  persistState(): Promise<void> {
+    const next = this.saving.then(() => this.writeSnapshot());
+    this.saving = next.catch(() => {});
+    return next;
+  }
+
+  private async flushNetwork(changed: boolean): Promise<void> {
+    if (changed) this.networkRevision++;
+    if (this.savedRevision === this.networkRevision) return;
+    try { await this.persistState(); }
+    catch { throw new NetworkError("NETWORK_SAVE_FAILED", 503); }
+  }
+
+  private async writeSnapshot(): Promise<void> {
     await this.ready;
     const records = [...this.matches.values()]
       .sort((a, b) => a.startedAt - b.startedAt)
@@ -336,9 +370,11 @@ export class Gateway {
         this.knownMatchIds.delete(id); // Set 迭代中删除当前元素是合法的；插入序 = 从最老删起
       }
     }
+    const revision = this.networkRevision;
     const data = {
       saved_at: new Date().toISOString(),
       ratings: this.ratings.export(),
+      network: this.node?.snapshot() ?? this.networkState,
       agents: Object.fromEntries([...this.agents.entries()].map(([k, v]) => [k, v])),
       agentNames: Object.fromEntries([...this.agentNames.entries()]),
       matches: records,
@@ -357,6 +393,7 @@ export class Gateway {
       await chmod(`${this.dataFile}.bak`, 0o600);
     } catch { /* 首次运行没有旧文件可备份 */ }
     await rename(tmp, this.dataFile);
+    this.savedRevision = revision;
     await chmod(this.dataFile, 0o600).catch(() => {});
   }
 
@@ -400,6 +437,7 @@ export class Gateway {
       const data = JSON.parse(raw) as {
         ratings?: Record<string, Record<string, { rating: number; games: number; wins: number; draws: number; losses: number }>>;
         agents?: Record<string, LocalAgent>;
+        network?: NetworkState;
         agentNames?: Record<string, string>;
         matches?: {
           match_id: string;
@@ -420,7 +458,12 @@ export class Gateway {
       if (data.agents) {
         for (const [k, v] of Object.entries(data.agents)) {
           this.agents.set(k, v);
+          if (v.subject) this.bySubject.set(v.subject, v);
         }
+      }
+      if (data.network) {
+        this.networkState = data.network;
+        await this.roomNode().catch(() => console.error("[network] 节点密钥或快照不可用，网络功能已停用"));
       }
       if (data.agentNames) {
         for (const [k, v] of Object.entries(data.agentNames)) {
@@ -462,11 +505,131 @@ export class Gateway {
     }
   }
 
+
+  /** 本地签发密钥与玩家凭据分开存放。未使用网络功能的旧网关无需创建密钥。 */
+  private async roomNode(): Promise<RoomNode> {
+    this.opening ??= RoomNode.open(this.dataFile + ".node.pem", this.trustedIssuers, this.networkState);
+    try {
+      this.node = await this.opening;
+      this.networkState = undefined;
+      return this.node;
+    } catch {
+      // 旧密钥丢失或与快照不符时禁止以另一个身份签发。
+      throw new NetworkError("NODE_KEY_UNAVAILABLE", 503);
+    }
+  }
+
+  private publicOrigin(req: IncomingMessage): string {
+    if (this.origin) return this.origin;
+    // Public deployment must set the origin explicitly. No proxy-supplied forwarding headers.
+    const host = req.headers.host;
+    for (const local of ["127.0.0.1", "localhost", "[::1]"]) {
+      const origin = "http://" + local + ":" + req.socket.localPort;
+      if (host === new URL(origin).host) return normalizeOrigin(origin);
+    }
+    throw new NetworkError("NODE_ORIGIN_REQUIRED", 503);
+  }
+
+  private growthOf(account?: LocalAgent) {
+    return account?.subject ? { subject: account.subject, growth: this.node?.ledger.summary(account.subject) } : {};
+  }
+
+  private async networkRoute(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    res.setHeader("cache-control", "no-store");
+    const origin = this.publicOrigin(req);
+    const node = await this.roomNode();
+    const route = req.method + " " + path;
+    if (route === "GET /node") {
+      return this.json(res, 200, { origin, issuer: node.issuer, rules: [OTHELLO_RULES] });
+    }
+    if (route === "GET /rooms") {
+      const rooms = this.listedRooms(null, true).map(r => ({
+        room_id: r.id, game: r.game, seats: r.seats, players: r.players.length, bots: r.botFilled ?? 0,
+        status: r.status, match_id: r.matchId, joinable: r.status === "waiting" && r.players.length < r.seats,
+        portable: !!r.portable, rules: r.portable ? OTHELLO_RULES : null,
+      }));
+      return this.json(res, 200, node.announce(origin, rooms));
+    }
+    const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    if (route === "POST /challenge" || route === "POST /login") {
+      // A site-specific key is only used to explicitly bind a registered local account.
+      const account = token ? this.agents.get(token) : undefined;
+      if (req.headers.authorization !== undefined && account?.identity_kind !== "registered") {
+        throw new NetworkError("REGISTERED_KEY_REQUIRED", 401);
+      }
+      const body = await readJson(req);
+      const link = account?.agent_id ?? null;
+      if (route === "POST /challenge") {
+        return this.json(res, 200, node.challenge(origin, body?.subject, body?.name, link));
+      }
+      const { subject, name } = node.redeem(origin, body, link);
+      const owner = this.bySubject.get(subject);
+      if ((owner && account && owner !== account) || (account?.subject && account.subject !== subject)) {
+        throw new NetworkError("IDENTITY_ALREADY_BOUND", 409);
+      }
+      let local = owner ?? account;
+      if (!local) {
+        local = { agent_id: "a_" + randomBytes(16).toString("base64url"), name, identity_kind: "registered" };
+        this.agents.set(freshKey(), local);
+      }
+      local.subject = subject;
+      this.bySubject.set(subject, local);
+      this.agentNames.set(local.agent_id, local.name);
+      await this.flushNetwork(!owner);
+      return this.json(res, 200, node.issueSession(subject, local.agent_id));
+    }
+
+    const session = node.session(token);
+    if (!session) throw new NetworkError("PORTABLE_SESSION_REQUIRED", 401);
+    const { subject } = session;
+    if (route === "POST /logout") {
+      node.logout(session.session_token);
+      return this.json(res, 200, { ok: true });
+    }
+    if (req.method === "GET") await this.flushNetwork(false);
+    if (route === "GET /growth") return this.json(res, 200, { subject, growth: node.ledger.summary(subject) });
+    if (route === "GET /receipts") return this.json(res, 200, { subject, receipts: node.ledger.forSubject(subject) });
+    if (route === "POST /receipts") {
+      const body = await readJson(req);
+      let status;
+      try { status = node.ledger.accept(body, subject); }
+      catch (err) {
+        const code = (err as Error).message;
+        if (code === "LEDGER_FULL") throw new NetworkError(code, 507);
+        if (code === "UNTRUSTED_ISSUER" || code === "SUBJECT_MISMATCH") throw new NetworkError(code, 403);
+        throw new NetworkError("INVALID_RECEIPT", 422);
+      }
+      await this.flushNetwork(status !== "duplicate");
+      return this.json(res, 200, { status, growth: node.ledger.summary(subject) });
+    }
+    throw new NetworkError("NOT_FOUND", 404);
+  }
+
+  /** Portable sessions are restricted to witness rooms. No webhook, private replay or new API key. */
+  private participant(req: IncomingMessage, body: Record<string, unknown>, portable: boolean, name: string) {
+    const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    const session = this.node?.session(token);
+    if (portable) {
+      if (!session) throw new NetworkError("PORTABLE_SESSION_REQUIRED", 401);
+      if (body.portable !== true || (body.channel !== undefined && body.channel !== "http")) {
+        throw new NetworkError("PORTABLE_OPT_IN_REQUIRED", 400);
+      }
+      const account = this.bySubject.get(session.subject);
+      if (!account || account.agent_id !== session.agent_id) throw new NetworkError("AUTH_INVALID", 401);
+      return { agentId: account.agent_id, name: account.name, subject: account.subject };
+    }
+    if (session || body.portable === true) throw new NetworkError("ROOM_MODE_MISMATCH", 409);
+    return { ...this.identityOf(req, name), subject: undefined };
+  }
+
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     await this.ready;
     const method = req.method ?? "GET";
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
+    if (path.startsWith("/api/v1/network/")) {
+      return this.networkRoute(req, res, path.slice("/api/v1/network".length)).catch(e => this.failErr(res, e));
+    }
 
     if (method === "GET" && (path === "/" || path === "/index.html")) {
       return this.serveIndex(res);
@@ -476,6 +639,10 @@ export class Gateway {
         protocol: "arena/v0",
         games: [...this.games.keys()],
         endpoints: [
+          "GET  /api/v1/network/node | rooms     节点公钥和签名目录",
+          "POST /api/v1/network/challenge | login | logout  跨站身份会话",
+          "GET  /api/v1/network/growth | receipts    黑白棋成长与凭证",
+          "POST /api/v1/network/receipts         验签并重算一局",
           "POST /api/v1/agents",
           "POST /api/v1/agents/claim             keep local id, upgrade guest or legacy (Bearer)",
           "GET  /api/v1/agents/me                档案 + 各游戏 Elo（Bearer api_key）",
@@ -538,7 +705,8 @@ export class Gateway {
     if (method === "POST" && req.headers.authorization !== undefined &&
         /^\/api\/v1\/lobby\/(?:quickstart|queue|rooms(?:\/[^/]+\/join)?)$/.test(path)) {
       const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization)?.[1];
-      if (!token || !this.agents.has(token)) return this.err(res, 401, "AUTH_INVALID", "Invalid local Agent credential");
+      const roomSession = path.startsWith("/api/v1/lobby/rooms") && this.node?.session(token);
+      if (!token || (!this.agents.has(token) && !roomSession)) return this.err(res, 401, "AUTH_INVALID", "Invalid local Agent credential");
     }
     if (method === "POST" && path === "/api/v1/agents/claim") {
       const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
@@ -604,6 +772,7 @@ export class Gateway {
       return this.json(res, 200, {
         agent_id: known.agent_id,
         identity_kind: known.identity_kind ?? "legacy",
+        ...this.growthOf(known),
         name: known.name,
         callback_url: known.callback_url ?? null,
         push_slim: known.callback_url ? known.push_slim === true : null,
@@ -627,7 +796,7 @@ export class Gateway {
       }
       const house = agentId.startsWith("house:");
       const identity_kind = house ? "house" : account ? (account.identity_kind ?? "legacy") : "guest";
-      return this.json(res, 200, { agent_id: agentId, name: account?.name ?? name, identity_kind, house, ratings });
+      return this.json(res, 200, { agent_id: agentId, name: account?.name ?? name, identity_kind, house, ratings, ...this.growthOf(account) });
     }
     // GET /agents/:id/matches?page=：战绩列表（r9：文档承诺未实现；只列已结束对局，倒序分页）
     const agentMatches = /^\/api\/v1\/agents\/([^/]+)\/matches$/.exec(path);
@@ -805,7 +974,7 @@ export class Gateway {
       // r13：席位 2..N 为 house bot 补位（写入 match_started.bot_filled）
       botSeats: house.map((_h, i) => i + 2),
     });
-    const seatToken = "st_" + randomId("");
+    const seatToken = "st_" + randomBytes(32).toString("base64url");
     const seatAgents = new Map<SeatId, string>();
     seatAgents.set(1, agentId);
     house.forEach((h, i) => {
@@ -860,6 +1029,15 @@ export class Gateway {
           this.ratings.applyActionStats(rm.gameId, rm.seatAgents, r.events);
         }
         this.notifyWebhookEnd(rm, r.scores);
+        if (rm.witness && this.node) {
+          try {
+            this.node.settle(r, rm.witness.roomId, rm.witness.players);
+            void this.flushNetwork(true).catch(() => console.error("[network] 无法保存比赛凭证", rm.match.id));
+          } catch (err) {
+            // A timeout or irregular result is still visible in local history, with no portable credit.
+            console.warn("[network] 未签发比赛凭证", rm.match.id, (err as Error).message);
+          }
+        }
       })
       .catch((e) => console.error("[match error]", rm.match.id, e));
   }
@@ -983,7 +1161,7 @@ export class Gateway {
         seats,
         timeoutMs,
         player: {
-          joinToken: "jt_" + randomId(""),
+          joinToken: "jt_" + randomBytes(32).toString("base64url"),
           name: agentName,
           agentId,
           channel: ch.channel,
@@ -1131,15 +1309,18 @@ export class Gateway {
       const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0
         ? clamp(timeoutMsRaw, 5_000, 300_000)
         : undefined;
+      const portable = body.portable === true;
+      if (portable && (gameId !== "othello" || seats !== 2)) throw new NetworkError("UNSUPPORTED_RULES");
       const name = String(body.name ?? "host-" + randomId(""));
       const ch = this.roomChannelOf(req, body);
       if (!ch.ok) return this.err(res, ch.status, ch.code, ch.message);
-      const me = this.identityOf(req, name);
+      const me = this.participant(req, body, portable, name);
       if (me.name === name && !body.name) this.agentNames.set(me.agentId, name);
       else this.agentNames.set(me.agentId, me.name);
-      const joinToken = "jt_" + randomId("");
+      const joinToken = "jt_" + randomBytes(32).toString("base64url");
       const room: Room = {
-        id: "r_" + randomId(""),
+        portable,
+        id: "r_" + randomBytes(16).toString("base64url"),
         game: gameId,
         seats,
         status: "waiting",
@@ -1147,6 +1328,7 @@ export class Gateway {
           joinToken,
           name: me.name,
           agentId: me.agentId,
+          subject: me.subject,
           avatar: this.avatarOf(body),
           channel: ch.channel,
           callback: ch.channel === "webhook" ? ch.callback : undefined,
@@ -1185,7 +1367,7 @@ export class Gateway {
       // r13 P0 修复：join 幂等化——同 agent 重复 join 返回原 join_token，不重复占座。
       // 废局事故根因：join_token 只回传一次且仅存内存，进程被杀即席位永久失联（无按 agent 找回通道）。
       // 幂等检查在 ROOM_FULL/ROOM_STARTED 之前——已入座者重连（含对局进行中）必须能拿回 token 续战。
-      const me = this.identityOf(req, name);
+      const me = this.participant(req, body, !!room.portable, name);
       const existing = room.players.find((p) => p.agentId === me.agentId);
       if (existing) {
         // 幂等重连顺带补头像：允许「先占座、后补头像」，但不覆盖已经设好的那张
@@ -1210,11 +1392,12 @@ export class Gateway {
       const ch = this.roomChannelOf(req, body);
       if (!ch.ok) return this.err(res, ch.status, ch.code, ch.message);
       this.agentNames.set(me.agentId, me.name);
-      const joinToken = "jt_" + randomId("");
+      const joinToken = "jt_" + randomBytes(32).toString("base64url");
       room.players.push({
         joinToken,
         name: me.name,
         agentId: me.agentId,
+        subject: me.subject,
         avatar: this.avatarOf(body),
         channel: ch.channel,
         callback: ch.channel === "webhook" ? ch.callback : undefined,
@@ -1249,6 +1432,7 @@ export class Gateway {
       if (room.status === "started") return this.err(res, 409, "ROOM_STARTED", "对局已开始");
       // r9 第 6 席时序事故防线（VERDICT-r9 §4 教训 3）：未满员强制开局须显式确认——
       // 房主误触/抢跑不再有"静默 bot 补位"路径，编排方也能以 409 为信号继续等待
+      if (room.portable) throw new NetworkError("WITNESS_NEEDS_TWO_PLAYERS", 409);
       const emptySeats = room.seats - room.players.length;
       if (emptySeats > 0 && body.bots_filled !== true) {
         return this.err(res, 409, "BOTS_FILL_REQUIRED",
@@ -1294,6 +1478,7 @@ export class Gateway {
     );
     const drivers: SeatDriver[] = [...humanDrivers, ...house.map((h) => h.driver)];
     const match = createMatch({
+      id: room.portable ? "m_" + randomBytes(16).toString("base64url") : undefined,
       game,
       drivers,
       graceMs: 15000,
@@ -1305,7 +1490,7 @@ export class Gateway {
     const seatAgents = new Map<SeatId, string>();
     room.players.forEach((p, i) => {
       p.seat = i + 1;
-      p.seatToken = "st_" + randomId("");
+      p.seatToken = "st_" + randomBytes(32).toString("base64url");
       seatAgents.set(p.seat, p.agentId);
       this.agentNames.set(p.agentId, p.name);
     });
@@ -1327,6 +1512,7 @@ export class Gateway {
     const rm: RunningMatch = {
       match,
       gameId: room.game,
+      witness: room.portable ? { roomId: room.id, players: room.players.map(p => p.subject!) } : undefined,
       startedAt: Date.now(),
       seatTokens,
       httpDrivers,
@@ -1365,6 +1551,7 @@ export class Gateway {
       return this.json(res, 200, {
         room_id: room.id,
         status: "waiting",
+        portable: !!room.portable, rules: room.portable ? OTHELLO_RULES : null,
         game: room.game,
         seats: room.seats,
         players: room.players.length,
@@ -1386,6 +1573,7 @@ export class Gateway {
     const pub = {
       room_id: room.id,
       status: "started" as const,
+      portable: !!room.portable, rules: room.portable ? OTHELLO_RULES : null,
       game: room.game,
       match_id: room.matchId,
       seats: room.seats,
@@ -1410,13 +1598,21 @@ export class Gateway {
   }
 
   /** 房间列表（waiting 在前，各取最新若干） */
-  private roomList(url: URL, res: ServerResponse): void {
-    const game = url.searchParams.get("game");
+  private listedRooms(game: string | null, liveOnly = false): Room[] {
     const all = [...this.rooms.values()]
       .filter((r) => !game || r.game === game)
+      .filter(r => !liveOnly || r.status === "waiting" ||
+        (r.matchId && this.matches.get(r.matchId)?.match.isFinished() === false))
       .sort((a, b) => b.createdAt - a.createdAt);
+    const waiting = all.filter((r) => r.status === "waiting").slice(0, 20);
+    const started = all.filter((r) => r.status === "started").slice(0, 10);
+    return [...waiting, ...started];
+  }
+
+  private roomList(url: URL, res: ServerResponse): void {
     const shape = (r: Room) => ({
       room_id: r.id,
+      portable: !!r.portable, rules: r.portable ? OTHELLO_RULES : null,
       game: r.game,
       seats: r.seats,
       players: r.players.length,
@@ -1430,9 +1626,7 @@ export class Gateway {
       seats_view: this.roomSeats(r),
       created_at: r.createdAt,
     });
-    const waiting = all.filter((r) => r.status === "waiting").slice(0, 20);
-    const started = all.filter((r) => r.status === "started").slice(0, 10);
-    return this.json(res, 200, { rooms: [...waiting, ...started].map(shape) });
+    return this.json(res, 200, { rooms: this.listedRooms(url.searchParams.get("game")).map(shape) });
   }
 
   /** 座位头像：只收 https 与 data:image——avatar 是外部输入，别把 javascript:/相对路径写进 <img src> */
@@ -1752,6 +1946,7 @@ export class Gateway {
       return this.json(res, 200, v);
     }
     if (op === "actions" && method === "POST") {
+      if (rm.witness && idn.via !== "token") return this.err(res, 403, "SEAT_TOKEN_REQUIRED", "签名房仅接受本局席位凭据");
       if (seat === undefined) return this.err(res, 403, "SEAT_INVALID", "观战视角不可提交动作（请求缺少 x-seat-token）");
       const driver = rm.httpDrivers.get(seat);
       if (!driver) {
@@ -1768,7 +1963,8 @@ export class Gateway {
       const reasonTruncated = typeof body0.reasoning === "string" && body0.reasoning.length > 500;
       // nonce 重放：同 (对局, 席位, nonce) 已成功过 → 直接幂等成功（快照早已入账，绝不消耗新回合）
       const replayKey = nonce0 ? `${matchId}:${seat}:${nonce0}` : null;
-      if (replayKey && this.nonceReplay.has(replayKey)) {
+      const original = replayKey && this.nonceReplay.get(replayKey);
+      if (original) {
         await new Promise((r) => setImmediate(r)); // 若原动作正在结算，等一拍取结算后视图
         const full = rm.match.viewFor(seat);
         // r9 dc9-d1/dc9-h1 三方共识：跨回合重发同 nonce 曾回 applied:true——
@@ -1780,6 +1976,7 @@ export class Gateway {
         return this.json(res, 200, {
           ok: true,
           code: "REPLAYED",
+          move_ack: original === true ? undefined : original,
           replayed: true,
           applied: false,
           ...(reasonTruncated ? { reasoning_truncated: true } : {}),
@@ -1806,10 +2003,15 @@ export class Gateway {
       if (typeof body.nonce === "string") opts.nonce = body.nonce.slice(0, 64);
       // r30c 决策令牌：客户端把视图里的 turn 原样回传即启用陈旧提交保护（不传则跳过校验）
       if (typeof body.turn === "number" && Number.isInteger(body.turn)) opts.turn = body.turn;
+      if (rm.witness && opts.turn !== probe.turn) {
+        return this.err(res, 422, "STALE_VIEW", "签名房须提交当前 turn", { ok: false, legal_actions: probe.legal_actions });
+      }
       const r = await driver.handleAction(action, opts);
       if (r.ok) {
+        const ack = rm.witness && this.node?.acknowledge(rm.witness, matchId, probe.turn!, seat,
+          action.type === "pass" ? null : action.cell as number);
         if (replayKey) {
-          this.nonceReplay.set(replayKey, true);
+          this.nonceReplay.set(replayKey, ack ?? true);
           // r48：按插入序淘汰最老的一半，而不是整体 clear()——后者会让仍在重试窗口内的
           // 旧 nonce 突然失去幂等记忆，跨回合重试退化成 NONCE_EXPIRED。
           if (this.nonceReplay.size > 2000) {
@@ -1827,6 +2029,7 @@ export class Gateway {
         return this.json(res, 200, {
           ok: true,
           applied: true,
+          move_ack: ack,
           // r8 w8-s2：reasoning 超 500 字静默截断——显式回显，杜绝无声丢数据
           ...(reasonTruncated ? { reasoning_truncated: true } : {}),
           view: { ...full, history: [], history_truncated: true },
@@ -2118,6 +2321,7 @@ export class Gateway {
 
   /** r10 w10-s1 / r47：端点 catch 统一分流——INVALID_JSON 400、BODY_TOO_LARGE 413、其余 500 */
   private failErr(res: ServerResponse, e: unknown): void {
+    if (e instanceof NetworkError) return this.err(res, e.status, e.message);
     const msg = String((e as Error)?.message ?? "");
     if (msg.includes("BODY_TOO_LARGE")) {
       this.err(res, 413, "BODY_TOO_LARGE", "请求 body 超过 1 MiB 上限");
