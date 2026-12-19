@@ -8,7 +8,9 @@
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { Gateway } from "../server/src/gateway/http.ts";
@@ -22,7 +24,7 @@ function check(name: string, ok: boolean, detail = ""): void {
 }
 
 const serverPath = fileURLToPath(new URL("./server.ts", import.meta.url));
-const statePath = join(dirname(serverPath), ".smoke-state.json");
+const statePath = join(tmpdir(), `arena-mcp-${randomUUID()}.json`);
 
 // 自起网关：独立端口，状态文件放 tmpdir（不污染 mcp 目录，也不进 git）
 import { createOthello } from "../server/src/games/othello.ts";
@@ -108,7 +110,7 @@ const names = (tl.result?.tools ?? []).map((t) => t.name);
 const REQUIRED_TOOLS = [
   "arena_register", "arena_games", "arena_join", "arena_join_room", "arena_room_status",
   "arena_queue", "arena_queue_status", "arena_queue_cancel",
-  "arena_view", "arena_act", "arena_events", "arena_leaderboard", "arena_status",
+  "arena_view", "arena_wait", "arena_act", "arena_events", "arena_leaderboard", "arena_status",
 ];
 const missing = REQUIRED_TOOLS.filter((n) => !names.includes(n));
 check(
@@ -127,6 +129,8 @@ check("arena_queue_status 返回排位", queueStatus.includes("匹配中"), queu
 const queueCancel = await tool("arena_queue_cancel");
 check("arena_queue_cancel 取消成功", queueCancel.includes("已取消"), queueCancel.slice(0, 60));
 
+const claimed = await tool("arena_register", { claim_current: true });
+check("MCP 持钥游客认领身份", claimed.includes("注册成功") && !claimed.includes("sk_"));
 const joinText = await tool("arena_join", { game: "liars_dice", seats: 3 });
 check("arena_join 成功开局", joinText.includes("已加入对局"), joinText.slice(0, 60));
 
@@ -172,6 +176,7 @@ while (Date.now() < deadline) {
 check("MCP 通道打完整局（验收：AI 经 MCP 完赛）", finished, `${moves} 次出招 · ${Date.now() - t0}ms`);
 
 child.kill();
+await rm(statePath, {force:true});
 console.log(`\n=== 结果：${failed === 0 ? "全部通过" : failed + " 项失败"} ===`);
 if (failed > 0) process.exitCode = 1;
 process.exit(failed > 0 ? 1 : 0);

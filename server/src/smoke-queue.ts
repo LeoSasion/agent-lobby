@@ -101,6 +101,8 @@ async function main(): Promise<void> {
   check("无 Bearer 的 webhook 队列 → 401", badWh.status === 401 && badWh.body.code === "WEBHOOK_AUTH_REQUIRED", JSON.stringify(badWh.body));
 
   await g.close();
+  // Let pending libuv close callbacks run before tearing down the Windows process.
+  if (process.platform === "win32") await new Promise<void>(resolve => setTimeout(resolve, 100));
   console.log(`\n=== 结果：${failed === 0 ? "全部通过" : failed + " 项失败"} ===`);
   process.exit(failed === 0 ? 0 : 1);
 }

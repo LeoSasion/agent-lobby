@@ -16,7 +16,7 @@ import { readFile, writeFile, mkdir, rename, copyFile, chmod } from "node:fs/pro
 import { dirname, join } from "node:path";
 import { isIP } from "node:net";
 import { fileURLToPath } from "node:url";
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import type { Action, AgentView, MatchEvent, SeatId, SubmitOptions, SubmitResult } from "../protocol.ts";
 import type { GameModule } from "../games/types.ts";
 import { callLLMCommentary } from "../commentary/llm.ts";
@@ -222,9 +222,22 @@ interface QueueTicket {
   createdAt: number;
 }
 
+// Local registration records only. Registration conveys no proof of operator independence.
+interface LocalAgent {
+  agent_id: string;
+  name: string;
+  identity_kind?: "guest" | "registered"; // snapshots without this field are legacy
+  callback_url?: string;
+  webhook_secret?: string;
+  push_slim?: boolean;
+}
+function freshKey(): string {
+  return "sk_" + randomBytes(32).toString("base64url");
+}
+
 export class Gateway {
   private games = new Map<string, GameModule<unknown>>();
-  private agents = new Map<string, { agent_id: string; name: string; callback_url?: string; webhook_secret?: string; push_slim?: boolean }>();
+  private agents = new Map<string, LocalAgent>();
   private matches = new Map<string, RunningMatch>();
   private rooms = new Map<string, Room>();
   /** r49：持续匹配队列（按游戏+席位数分组，满员即自动开局） */
@@ -241,13 +254,14 @@ export class Gateway {
   private llmInFlight = 0;
   private indexHtml: string | null = null;
   private dataFile: string;
+  private readonly ready: Promise<void>;
   private persistTimer: ReturnType<typeof setInterval> | null = null;
   private server: Server | null = null;
 
   constructor(dataFile?: string) {
     const here = dirname(fileURLToPath(import.meta.url));
     this.dataFile = dataFile ?? join(here, "..", "..", "..", "data", "arena-state.json");
-    this.loadState().catch(() => { /* 首次运行无文件 */ });
+    this.ready = this.loadState();
   }
 
   registerGame(game: GameModule<unknown>): void {
@@ -259,7 +273,7 @@ export class Gateway {
       this.handle(req, res).catch((e) => this.failErr(res, e));
     });
     this.server = server;
-    server.listen(port, onReady);
+    server.listen(port, () => { void this.ready.then(() => onReady?.()); });
     // 定期持久化（30s）
     this.persistTimer = setInterval(() => {
       // r30：长跑内存治理放在落盘之前——先释放，再写盘
@@ -293,6 +307,7 @@ export class Gateway {
    *  无声蒸发（MATCH_NOT_FOUND 无法区分"从未存在/已清理/被中止"）。30s 滚动即留活快照，SIGKILL 至多丢 30s；
    *  SIGTERM 走本方法兜底。进程存活期间对局继续打完时，下次落盘自然覆盖为终局记录（aborted 标记消失）。 */
   async persistState(): Promise<void> {
+    await this.ready;
     const records = [...this.matches.values()]
       .sort((a, b) => a.startedAt - b.startedAt)
       .slice(-100) // 最多保留 100 场（含中止快照），最老的挤出
@@ -384,7 +399,7 @@ export class Gateway {
     try {
       const data = JSON.parse(raw) as {
         ratings?: Record<string, Record<string, { rating: number; games: number; wins: number; draws: number; losses: number }>>;
-        agents?: Record<string, { agent_id: string; name: string; callback_url?: string; webhook_secret?: string; push_slim?: boolean }>;
+        agents?: Record<string, LocalAgent>;
         agentNames?: Record<string, string>;
         matches?: {
           match_id: string;
@@ -448,6 +463,7 @@ export class Gateway {
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    await this.ready;
     const method = req.method ?? "GET";
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
@@ -461,6 +477,7 @@ export class Gateway {
         games: [...this.games.keys()],
         endpoints: [
           "POST /api/v1/agents",
+          "POST /api/v1/agents/claim             keep local id, upgrade guest or legacy (Bearer)",
           "GET  /api/v1/agents/me                档案 + 各游戏 Elo（Bearer api_key）",
           "GET  /api/v1/agents/:id               公开档案：名字 + 各游戏 Elo/W/L（r22 排行榜行点击）",
           "GET  /api/v1/agents/:id/matches?page= 战绩列表（已结束对局，倒序分页）",
@@ -517,10 +534,25 @@ export class Gateway {
         this.llmInFlight -= 1;
       }
     }
+    // Supplying an invalid credential is different from deliberately joining as a guest.
+    if (method === "POST" && req.headers.authorization !== undefined &&
+        /^\/api\/v1\/lobby\/(?:quickstart|queue|rooms(?:\/[^/]+\/join)?)$/.test(path)) {
+      const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization)?.[1];
+      if (!token || !this.agents.has(token)) return this.err(res, 401, "AUTH_INVALID", "Invalid local Agent credential");
+    }
+    if (method === "POST" && path === "/api/v1/agents/claim") {
+      const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+      const account = token && this.agents.get(token);
+      if (!account) return this.err(res, 401, "AUTH_INVALID", "Guest or existing account key required");
+      // Idempotent. The identity comes solely from the key, never from a posted name or id.
+      account.identity_kind = "registered";
+      this.agentNames.set(account.agent_id, account.name);
+      return this.json(res, 200, { agent_id: account.agent_id, name: account.name, identity_kind: account.identity_kind });
+    }
     if (method === "POST" && path === "/api/v1/agents") {
       const body = await readJson(req);
       const name = String(body.name ?? "agent-" + randomId(""));
-      const apiKey = "sk_" + randomId("");
+      const apiKey = freshKey();
       let callbackUrl: string | undefined;
       if (typeof body.callback_url === "string" && body.callback_url.length > 0) {
         const checked = safeCallbackUrl(body.callback_url);
@@ -536,8 +568,10 @@ export class Gateway {
       // r9 backlog：webhook 推送 slim 选项（wh9-h1 实测全量 view 14.9KB/推送）——true 时 turn.start 不带 history
       const pushSlim = body.push_slim === true;
       const agentId = "a_" + randomId("");
+      this.agentNames.set(agentId, name);
       this.agents.set(apiKey, {
         agent_id: agentId,
+        identity_kind: "registered",
         name,
         callback_url: callbackUrl,
         webhook_secret: webhookSecret,
@@ -545,6 +579,7 @@ export class Gateway {
       });
       return this.json(res, 201, {
         agent_id: agentId,
+        identity_kind: "registered",
         api_key: apiKey,
         name,
         callback_url: callbackUrl ?? null,
@@ -568,6 +603,7 @@ export class Gateway {
       }
       return this.json(res, 200, {
         agent_id: known.agent_id,
+        identity_kind: known.identity_kind ?? "legacy",
         name: known.name,
         callback_url: known.callback_url ?? null,
         push_slim: known.callback_url ? known.push_slim === true : null,
@@ -580,7 +616,8 @@ export class Gateway {
     if (method === "GET" && agentProfile) {
       const agentId = decodeURIComponent(agentProfile[1]!);
       const name = this.nameOf(agentId);
-      if (name === agentId && ![...this.agents.values()].some((a) => a.agent_id === agentId)) {
+      const account = [...this.agents.values()].find((a) => a.agent_id === agentId);
+      if (name === agentId && !account) {
         return this.err(res, 404, "AGENT_NOT_FOUND", "选手不存在（agent_id 见 /api/v1/leaderboard/:game 或注册响应）", { agent_id: agentId, path: `/api/v1/agents/${agentId}` });
       }
       const ratings: Record<string, RatingRecord & { reasoning_rate: number | null }> = {};
@@ -588,7 +625,9 @@ export class Gateway {
         const r = this.ratings.peek(gameId, agentId);
         if (r) ratings[gameId] = { ...r, reasoning_rate: reasoningRate(r) };
       }
-      return this.json(res, 200, { agent_id: agentId, name, house: agentId.startsWith("house:"), ratings });
+      const house = agentId.startsWith("house:");
+      const identity_kind = house ? "house" : account ? (account.identity_kind ?? "legacy") : "guest";
+      return this.json(res, 200, { agent_id: agentId, name: account?.name ?? name, identity_kind, house, ratings });
     }
     // GET /agents/:id/matches?page=：战绩列表（r9：文档承诺未实现；只列已结束对局，倒序分页）
     const agentMatches = /^\/api\/v1\/agents\/([^/]+)\/matches$/.exec(path);
@@ -738,9 +777,9 @@ export class Gateway {
       ? req.headers.authorization.replace(/^Bearer\s+/i, "")
       : "";
     const known = auth ? this.agents.get(auth) : undefined;
-    const apiKey = known ? auth : "sk_" + randomId("");
+    const apiKey = known ? auth : freshKey();
     const agentName = String(body.name ?? known?.name ?? "guest-" + randomId(""));
-    if (!known) this.agents.set(apiKey, { agent_id: "a_" + randomId(""), name: agentName });
+    if (!known) this.agents.set(apiKey, { agent_id: "a_" + randomId(""), name: agentName, identity_kind: "guest" });
     const agentId = this.agents.get(apiKey)!.agent_id;
     this.agentNames.set(agentId, agentName);
 
@@ -800,6 +839,7 @@ export class Gateway {
       seat_token: seatToken,
       api_key: apiKey,
       agent_id: agentId,
+      identity_kind: this.agents.get(apiKey)!.identity_kind ?? "legacy",
       game: gameId,
       seats: total,
       hint: useWebhook
@@ -918,9 +958,9 @@ export class Gateway {
         ? req.headers.authorization.replace(/^Bearer\s+/i, "")
         : "";
       const known = auth ? this.agents.get(auth) : undefined;
-      const apiKey = known ? auth : "sk_" + randomId("");
+      const apiKey = known ? auth : freshKey();
       const agentName = String(body.name ?? known?.name ?? "guest-" + randomId(""));
-      if (!known) this.agents.set(apiKey, { agent_id: "a_" + randomId(""), name: agentName });
+      if (!known) this.agents.set(apiKey, { agent_id: "a_" + randomId(""), name: agentName, identity_kind: "guest" });
       const agentId = this.agents.get(apiKey)!.agent_id;
       this.agentNames.set(agentId, agentName);
 

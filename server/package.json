@@ -5,6 +5,9 @@
   "type": "module",
   "description": "agent-lobby · Agent 游戏大厅 Arena Server 内核（BYOA：平台只提供赛场，选手由用户自带）",
   "scripts": {
+    "agent:run": "node --experimental-strip-types src/cli/run-agent.mjs",
+    "rooms:discover": "node src/network/room-directory.mjs",
+    "test:community": "node --experimental-strip-types --test src/cli/test-run-agent.mjs src/network/test-room-directory.mjs src/network/test-identity.mjs src/network/test-governance.mjs ../mcp/test-wait.mjs",
     "smoke": "node --experimental-strip-types src/main.ts",
     "smoke:othello": "node --experimental-strip-types src/smoke-othello.ts",
     "smoke:werewolf": "node --experimental-strip-types src/smoke-werewolf.ts",

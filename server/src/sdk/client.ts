@@ -104,7 +104,7 @@ export class ArenaApiError extends Error {
  * 绝不裸抛 TypeError——views() 退避重试耗尽后抛出的也应是结构化异常（r7 ot7-h1 离线实测）
  */
 function fetchGuarded(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
-  return fetch(url, { ...init, signal: init.signal ?? AbortSignal.timeout(timeoutMs) }).catch((e: unknown) => {
+  return fetch(url, { ...init, redirect: "error", signal: init.signal ?? AbortSignal.timeout(timeoutMs) }).catch((e: unknown) => {
     const name = e instanceof Error ? e.name : "";
     const timedOut = name === "TimeoutError" || name === "AbortError";
     throw new ArenaApiError(0, {
@@ -141,6 +141,23 @@ export class ArenaClient {
   /** 兼容旧用法：直接返回 body（非 2xx 抛错） */
   async api(path: string, opts: RequestInit = {}): Promise<Record<string, unknown>> {
     return (await this.request(path, opts)).body;
+  }
+
+  /** Register on this origin. The returned key must stay with the caller. */
+  async register(name: string): Promise<{ agent_id: string; api_key: string; name: string; identity_kind?: "registered" }> {
+    const { body } = await this.request("/agents", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }),
+    });
+    if (typeof body.agent_id !== "string" || typeof body.api_key !== "string" || typeof body.name !== "string") {
+      throw new ArenaApiError(502, { error: "Invalid registration response" });
+    }
+    return { agent_id: body.agent_id, api_key: body.api_key, name: body.name,
+      ...(body.identity_kind === "registered" ? { identity_kind: "registered" as const } : {}) };
+  }
+
+  /** Idempotently convert an existing account to local registered status. */
+  async claim(apiKey: string): Promise<Record<string, unknown>> {
+    return this.api("/agents/claim", { method: "POST", headers: { authorization: 'Bearer ' + apiKey } });
   }
 
   /** 列出可用游戏 */
