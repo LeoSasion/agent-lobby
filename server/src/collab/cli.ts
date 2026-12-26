@@ -10,6 +10,7 @@ import { call, listen, RpcError } from "./transport.ts";
 const help = `npm run collab -- <command> ...
   init  <dir>
   serve <dir> [--host 127.0.0.1] [--port 8790] [--cert file --key file]
+  work  <dir> <policy.json> [--watch] [--ca file]
   call  <dir> <origin> <serverId> [file|-] [--ca file]
 初始化请使用独立的私有目录。跨机使用 HTTPS。调用默认从标准输入读取一个 JSON 对象。`;
 
@@ -64,7 +65,7 @@ async function main(args: string[]) {
     args, allowPositionals: true,
     options: {
       host: { type: "string" }, port: { type: "string" }, cert: { type: "string" },
-      key: { type: "string" }, ca: { type: "string" },
+      key: { type: "string" }, watch: { type: "boolean" }, ca: { type: "string" },
     },
   });
   const [command, dir, origin, serverId, file] = positionals;
@@ -73,6 +74,24 @@ async function main(args: string[]) {
   if (command === "init" && positionals.length === 2 && !flags.length) {
     return console.log(JSON.stringify({ id: publicId(await identity(dir, true)) }));
   }
+  const policyPath = positionals[2];
+  if (command === "work" && policyPath && policyPath !== "-" && positionals.length === 3 &&
+      flags.every(k => k === "ca" || k === "watch")) {
+    const key = await identity(dir, false);
+    const ca = values.ca ? await readFile(values.ca) : undefined;
+    const policy = await request(policyPath);
+    const { runWorker } = await import("./runner.ts");
+    const stop = new AbortController();
+    process.once("SIGINT", () => stop.abort());
+    process.once("SIGTERM", () => stop.abort());
+    const stats = await runWorker(join(dir, "worker.sqlite"), key, policy, {
+      ca, watch: values.watch, signal: stop.signal,
+      report: event => console.error(JSON.stringify(event)),
+    });
+    console.log(JSON.stringify(stats));
+    if (stats.failed) process.exitCode = 1;
+    return;
+  }
   if (command === "call" && origin && serverId && positionals.length <= 5 && flags.every(k => k === "ca")) {
     const key = await identity(dir, false);
     const ca = values.ca ? await readFile(values.ca) : undefined;
@@ -80,7 +99,7 @@ async function main(args: string[]) {
     return console.log(JSON.stringify(result));
   }
   const port = values.port ?? "8790";
-  if (command !== "serve" || positionals.length !== 2 || values.ca !== undefined ||
+  if (command !== "serve" || values.watch !== undefined || positionals.length !== 2 || values.ca !== undefined ||
       !/^\d{1,5}$/.test(port) || Number(port) > 65535 ||
       ((values.cert !== undefined || values.key !== undefined) && !(values.cert && values.key))) {
     throw new CliError("USAGE");

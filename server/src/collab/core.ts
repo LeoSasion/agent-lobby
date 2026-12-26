@@ -10,6 +10,7 @@ export interface Terms {
   reviewer: string
   independent?: boolean
   scope?: string
+  skill?: string
   fields: readonly string[]
   criteria: string
   expiresAt: number
@@ -144,11 +145,12 @@ export class TaskKernel {
   open(actor: string, commandId: string, terms: Terms): Receipt {
     return this.#once(actor, commandId, { open: terms }, at => {
       check(onlyKeys(terms, ['item', 'version', 'requester', 'worker', 'reviewer',
-        'independent', 'scope', 'fields', 'criteria', 'expiresAt']), 'invalid offer')
+        'independent', 'scope', 'skill', 'fields', 'criteria', 'expiresAt']), 'invalid offer')
       const t = structuredClone(terms)
       check(actor === t.requester && text(t.item) && text(t.criteria)
         && text(t.worker) && text(t.reviewer)
         && (t.scope === undefined || text(t.scope))
+        && (t.skill === undefined || text(t.skill))
         && (t.independent === undefined || typeof t.independent === 'boolean'), 'invalid offer')
       check(Number.isSafeInteger(t.expiresAt) && at < t.expiresAt, 'expired')
       check(Array.isArray(t.fields) && t.fields.length > 0 && t.fields.every(text)

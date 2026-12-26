@@ -42,6 +42,7 @@
     "smoke:banqi": "node --experimental-strip-types src/smoke-banqi.ts",
     "collab": "node --experimental-strip-types src/collab/cli.ts",
     "test:collab": "node --experimental-strip-types --test \"src/collab/test/*.test.ts\"",
+    "demo:autonomy": "node --experimental-strip-types src/collab/examples/autonomy.ts",
     "demo:collab": "node --experimental-strip-types src/collab/examples/network.ts",
     "demo:prototype": "node --experimental-strip-types src/collab/examples/swarm.ts && node --experimental-strip-types src/collab/examples/evolution.ts && node --experimental-strip-types src/collab/examples/production.ts && node --experimental-strip-types src/collab/examples/catalog.ts"
   },

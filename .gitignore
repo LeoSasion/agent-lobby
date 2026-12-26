@@ -19,3 +19,4 @@ docs/03-开发备忘录.md
 # Local collaboration node state (including SQLite journal files)
 node.id
 tasks.sqlite*
+worker.sqlite*

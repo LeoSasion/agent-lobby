@@ -1,0 +1,30 @@
+[
+  {
+    "isbn": "978-7-000-00001-8",
+    "allow": true,
+    "title": "衣纹札记（虚构样本）",
+    "author": "林示例",
+    "publisher": "示例出版社",
+    "year": 2024,
+    "source": "样本目录 A-01",
+    "privateNote": "虚构测试书目，编号仅作校验演练，馆内备注不参与交付。"
+  },
+  {
+    "isbn": "7-000-00004-X",
+    "allow": true,
+    "title": "织物与衣缘（虚构样本）",
+    "author": "周示例",
+    "publisher": "示例出版社",
+    "year": 2025,
+    "source": "样本目录 A-04"
+  },
+  {
+    "isbn": "9787000000025",
+    "allow": false,
+    "title": "冠饰图稿（虚构样本）",
+    "author": "沈示例",
+    "publisher": "示例出版社",
+    "year": 2023,
+    "source": "未授权样本 A-02"
+  }
+]
