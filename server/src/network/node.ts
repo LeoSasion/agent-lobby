@@ -1,7 +1,6 @@
 /** Local node identity, scoped ephemeral sessions and offline match receipts. */
-import { createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { randomBytes, type KeyObject } from "node:crypto";
+import { nodeKey } from "./node-key.ts";
 import type { MatchResult } from "../arena/match.ts";
 import { GrowthLedger, type Receipt } from "./growth.ts";
 import { parsePublic, publicId, signPayload, verifySigned, type Signed } from "./signatures.ts";
@@ -32,20 +31,6 @@ export interface NetworkState { issuer: string; receipts: Receipt[] }
 export class NetworkError extends Error {
   readonly status: number;
   constructor(code: string, status = 400) { super(code); this.status = status; }
-}
-
-async function nodeKey(path: string, expected?: string): Promise<KeyObject> {
-  let key: KeyObject;
-  try {
-    key = createPrivateKey(await readFile(path));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || expected) throw error;
-    key = generateKeyPairSync("ed25519").privateKey;
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, key.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" });
-  }
-  if (expected && publicId(key) !== expected) throw new Error("Network key does not match snapshot");
-  return key;
 }
 
 function prune<T extends { expires_at: number }>(entries: Map<string, T>, now: number) {
