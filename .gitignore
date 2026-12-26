@@ -15,3 +15,7 @@ docs/03-开发备忘录.md
 
 # 节点签发密钥与选手私钥
 *.pem
+
+# Local collaboration node state (including SQLite journal files)
+node.id
+tasks.sqlite*

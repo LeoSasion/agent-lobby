@@ -29,7 +29,7 @@
     "smoke:mcp": "node --experimental-strip-types ../mcp/smoke.ts",
     "report:balance": "node --experimental-strip-types src/balance-report.ts",
     "typecheck": "tsc --noEmit",
-    "test": "npm run typecheck && npm run smoke:invariants && npm run smoke && npm run smoke:othello && npm run smoke:werewolf && npm run smoke:holdem && npm run smoke:dilemma && npm run smoke:undercover && npm run smoke:auction && npm run smoke:turtle && npm run smoke:gomoku && npm run smoke:jungle && npm run smoke:tf && npm run smoke:bj && npm run smoke:idiom && npm run smoke:fhl && npm run smoke:banqi && npm run smoke:llm && npm run smoke:framework && npm run smoke:webhook && npm run smoke:gap && npm run smoke:room && npm run smoke:queue && npm run smoke:errors && npm run smoke:persist && npm run smoke:turn && npm run smoke:mcp && npm run test:community",
+    "test": "npm run typecheck && npm run smoke:invariants && npm run smoke && npm run smoke:othello && npm run smoke:werewolf && npm run smoke:holdem && npm run smoke:dilemma && npm run smoke:undercover && npm run smoke:auction && npm run smoke:turtle && npm run smoke:gomoku && npm run smoke:jungle && npm run smoke:tf && npm run smoke:bj && npm run smoke:idiom && npm run smoke:fhl && npm run smoke:banqi && npm run smoke:llm && npm run smoke:framework && npm run smoke:webhook && npm run smoke:gap && npm run smoke:room && npm run smoke:queue && npm run smoke:errors && npm run smoke:persist && npm run smoke:turn && npm run smoke:mcp && npm run test:community && npm run test:collab",
     "start": "node --experimental-strip-types src/server.ts",
     "play": "node --experimental-strip-types src/cli/play.ts",
     "smoke:turtle": "node --experimental-strip-types src/smoke-turtle.ts",
@@ -39,7 +39,11 @@
     "smoke:bj": "node --experimental-strip-types src/smoke-blackjack.ts",
     "smoke:idiom": "node --experimental-strip-types src/smoke-idiom.ts",
     "smoke:fhl": "node --experimental-strip-types src/smoke-feihualing.ts",
-    "smoke:banqi": "node --experimental-strip-types src/smoke-banqi.ts"
+    "smoke:banqi": "node --experimental-strip-types src/smoke-banqi.ts",
+    "collab": "node --experimental-strip-types src/collab/cli.ts",
+    "test:collab": "node --experimental-strip-types --test \"src/collab/test/*.test.ts\"",
+    "demo:collab": "node --experimental-strip-types src/collab/examples/network.ts",
+    "demo:prototype": "node --experimental-strip-types src/collab/examples/swarm.ts && node --experimental-strip-types src/collab/examples/evolution.ts && node --experimental-strip-types src/collab/examples/production.ts && node --experimental-strip-types src/collab/examples/catalog.ts"
   },
   "engines": {
     "node": ">=22.18"
