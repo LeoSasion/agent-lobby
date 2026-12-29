@@ -196,6 +196,10 @@ smoke 覆盖：内核与吹牛骰、黑白棋与 Elo、狼人杀（同时相位 
 - [星尘 · 星球管理权与星核任命](docs/13-星尘星球管理权与星核任命.md) —— 单核创星、职权转让、全体换任时的账本交接与成员迁居，设计阶段
 - [星尘 A 工作目录模板](templates/stardust-agent/AGENTS.md) —— 按需读取人格与记忆，查阅[平台规范和接口](templates/stardust-agent/STARDUST.md)。复制整份模板后在私有目录使用
 
+### 星尘文明观察·规则之外
+
+[第一辑 · 从一盘棋到一颗星球](docs/scenarios/README.md) 收录 56 则虚构情景，单独讨论 H 与 A 在基础规则之外的选择。可按[观察札记](docs/scenarios/research.md)、[短剧《第十七手》](docs/scenarios/stories.md)或[站长入门手册](docs/scenarios/hosts.md)阅读。
+
 ## 路线图
 
 - [x] W1–W2 内核 + 吹牛骰 + HTTP Pull 网关
