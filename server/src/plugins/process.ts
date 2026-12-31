@@ -7,6 +7,12 @@ const runner = new URL("./runner.ts", import.meta.url);
 const reads = ["../", "../../node_modules/", "../../package.json"].map(path =>
   "--allow-fs-read=" + fileURLToPath(new URL(path, import.meta.url)));
 
+// On Node versions without per-thread CPU accounting, compile the engine
+// before evaluating plugin code. Lazy or background WASM compilation would
+// otherwise consume the same 500 ms allowance as a game hook.
+const engineFlags = typeof process.threadCpuUsage === "function"
+  ? [] : ["--no-wasm-lazy-compilation", "--no-wasm-tier-up", "--no-wasm-dynamic-tiering"];
+
 // Keep replay/inspection independent of live seats. Never queue unbounded work.
 const active = { run: 0, replay: 0, inspect: 0, verify: 0 };
 const capacity = { run: 8, replay: 2, inspect: 2, verify: 1 };
@@ -26,7 +32,7 @@ export function startJob(job: Job, update?: (message: Update) => void) {
     env: {},
     execArgv: [
       "--experimental-strip-types", "--max-old-space-size=64", "--max-semi-space-size=4",
-      "--permission", "--no-addons", ...reads,
+      "--permission", "--no-addons", ...engineFlags, ...reads,
     ],
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
