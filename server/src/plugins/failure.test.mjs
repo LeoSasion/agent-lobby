@@ -87,6 +87,11 @@ test("a driver error still uses the game's normal timeout action", async () => {
   assert.ok(!JSON.stringify(result).includes(secret));
 });
 
+test("plain host functions cannot masquerade as an isolated installation", () => {
+  const entry = { ...race, source: "installed", rulesId: "example", records: "session", warmup: false };
+  assert.throws(() => new Gateway(undefined, { catalog: [entry] }), /loadCatalog/);
+});
+
 test("invalid plugin scores never reach a ranked leaderboard", async t => {
   const dir = await mkdtemp(join(tmpdir(), "arena-scores-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -94,7 +99,7 @@ test("invalid plugin scores never reach a ranked leaderboard", async t => {
     null, [0, 1, 2], { 1: 1 }, { 1: NaN, 2: 0 }, { 1: 0, 2: Infinity }, { 1: "1", 2: 0 },
   ]) {
     const plugin = {
-      ...race, source: "installed", rulesId: "star_race@invalid", records: "ranked", warmup: false,
+      ...race, source: "embedded", rulesId: "star_race@invalid", records: "ranked", warmup: false,
       game: { ...race.game, scores: () => scores },
     };
     const gw = new Gateway(join(dir, "state.json"), { catalog: [plugin] });

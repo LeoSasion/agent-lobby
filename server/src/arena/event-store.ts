@@ -19,11 +19,17 @@ export class EventStore {
     // 回放只按 seed+acted 重放——两者均与确定性正交。ts=事件落库时刻，submitted_at=动作入账时刻
     const ev: MatchEvent = { seq: this.events.length, ts: Date.now(), type, data, visibility };
     if (submittedAt !== undefined) ev.submitted_at = submittedAt;
+    this.record(ev);
+    return ev;
+  }
+
+  /** 镜像隔离进程追加的事件时保留原始时刻与序号。 */
+  record(ev: MatchEvent): void {
+    if (ev.seq !== this.events.length) throw new Error("Out of sequence event");
     this.events.push(ev);
     for (const cb of this.subscribers) {
       try { cb(ev); } catch { /* 订阅者异常不影响写入 */ }
     }
-    return ev;
   }
 
   /** 订阅新事件（SSE / WS 用），返回取消订阅函数 */

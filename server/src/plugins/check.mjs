@@ -1,9 +1,9 @@
 import { loadCatalog } from "./catalog.ts";
 
-// Shares the startup loader. Only run on trusted local packages, even during a check.
+// Shares the startup loader and its short-lived inspection process.
 const [, , path, ...extra] = process.argv;
 if (!path || extra.length) {
-  console.error("用法  npm run check:games -- <本站清单.json>\n检查会执行清单中的本地模块，请先核实来源。");
+  console.error("用法  npm run check:games -- <本站清单.json>\n检查会在独立进程中加载清单里的第三方游戏。");
   process.exitCode = 2;
 } else {
   try {

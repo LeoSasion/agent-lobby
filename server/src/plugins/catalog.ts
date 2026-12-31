@@ -1,55 +1,16 @@
 import { createHash } from "node:crypto";
-import { readFile, realpath } from "node:fs/promises";
+import { open, readFile, realpath } from "node:fs/promises";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { builtinGame, builtinIds } from "./builtins.ts";
 import type { GamePlugin, ListedGame, Records } from "./types.ts";
 
-const gameId = /^[a-z][a-z0-9_-]{0,63}$/;
-const version = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/;
-const required = ["init", "phase", "round", "activeSeats", "legalActions", "validate",
-  "apply", "viewOf", "timeoutAction", "isTerminal", "scores"] as const;
-const optional = ["initialEvents", "actionVisibility", "placements", "seatAlive"] as const;
-
-function check(ok: unknown, message: string): asserts ok {
-  if (!ok) throw new Error("Game catalog: " + message);
-}
+import { check, checkId, validatePlugin, version } from "./contract.ts";
+import { inspectPackage } from "./isolated.ts";
+export { validatePlugin } from "./contract.ts";
 
 function object(value: unknown, keys: string[], where: string): asserts value is Record<string, unknown> {
   check(value && typeof value === "object" && !Array.isArray(value), where + " must be an object");
   for (const k of Object.keys(value)) check(keys.includes(k), where + " unknown option " + k);
-}
-
-function checkId(id: unknown): asserts id is string {
-  check(typeof id === "string" && gameId.test(id) && !Object.hasOwn(Object.prototype, id),
-    "invalid game id " + String(id));
-}
-
-export function validatePlugin(p: GamePlugin, id: string): void {
-  checkId(id);
-  check(p?.apiVersion === 1, id + " requires plugin apiVersion 1");
-  check(typeof p.author === "string" && p.author.trim() && p.author.length <= 128, id + " invalid author");
-  check(typeof p.version === "string" && p.version.length <= 64 && version.test(p.version), id + " invalid version");
-  const g = p.game;
-  const m = g?.meta;
-  check(m?.id === id, id + " does not match plugin id");
-  check(typeof m.name === "string" && m.name.trim() && m.name.length <= 128, id + " invalid name");
-  check(Number.isSafeInteger(m.minSeats) && Number.isSafeInteger(m.maxSeats) &&
-    1 <= m.minSeats && m.minSeats <= m.maxSeats && m.maxSeats <= 256, id + " invalid seats");
-  check(Number.isSafeInteger(m.defaultTimeoutMs) && m.defaultTimeoutMs > 0 &&
-    m.defaultTimeoutMs <= 2_147_483_647, id + " invalid timeout");
-  for (const key of required) check(typeof g[key] === "function", id + " missing " + key);
-  for (const key of optional) check(g[key] === undefined || typeof g[key] === "function", id + " invalid " + key);
-  if (p.minPhaseMs !== undefined) {
-    check(Number.isSafeInteger(p.minPhaseMs) && p.minPhaseMs >= 0 && p.minPhaseMs <= 300_000,
-      id + " invalid minPhaseMs");
-  }
-  if (p.factions !== undefined) {
-    const f = p.factions;
-    check(typeof f?.role === "string" && typeof f.label === "string" && f.headlines &&
-      typeof f.headlines === "object" && Object.values(f.headlines).every(h => typeof h === "string"),
-      id + " invalid faction metadata");
-  }
-  check(p.createBot === undefined || typeof p.createBot === "function", id + " invalid createBot");
 }
 
 function displayOf(value: unknown, id: string): ListedGame["display"] {
@@ -87,7 +48,26 @@ function entry(value: unknown, seen: Set<string>) {
   return { id, file, pin, sha256, warmup, records: records as Records, display: displayOf(value.display, id) };
 }
 
-/** Only the local operator selects executable code. These are trusted Node modules, not a sandbox. */
+/** Limit reads from local packages before hashing. Never re-open a package for a match. */
+async function readPackage(path: string): Promise<Buffer> {
+  const file = await open(path, "r");
+  try {
+    const stat = await file.stat();
+    check(stat.isFile() && stat.size > 0 && stat.size <= 1024 * 1024, "expected a regular .mjs of at most 1 MiB");
+    const bytes = Buffer.alloc(stat.size + 1);
+    let n = 0;
+    while (n < bytes.length) {
+      const { bytesRead } = await file.read(bytes, n, bytes.length - n, null);
+      if (!bytesRead) break;
+      n += bytesRead;
+    }
+    check(n === stat.size, "package size changed during read");
+    return bytes.subarray(0, n);
+  } finally {
+    await file.close();
+  }
+}
+
 export async function loadCatalog(filename?: string): Promise<ListedGame[]> {
   const legacy = filename === undefined;
   const root = legacy ? "" : await realpath(dirname(resolve(filename)));
@@ -112,17 +92,10 @@ export async function loadCatalog(filename?: string): Promise<ListedGame[]> {
       const rel = relative(root, path);
       check(!isAbsolute(rel) && rel.split(sep)[0] !== ".." && extname(path) === ".mjs",
         id + " module outside catalog directory");
-      const bytes = await readFile(path);
+      const bytes = await readPackage(path);
       const digest = createHash("sha256").update(bytes).digest("hex");
       check(sha256 === undefined || digest === sha256, id + " sha256 mismatch");
-      // Load the bytes that were checked, not a second read. Plugins must bundle their
-      // rules in this file. A data URL has no base for unpinned sibling imports.
-      try {
-        plugin = (await import("data:text/javascript;base64," + bytes.toString("base64"))).default;
-      } catch (e) {
-        const code = (e as NodeJS.ErrnoException)?.code;
-        throw new Error("Game catalog: cannot load " + id + " as a standalone .mjs" + (code ? " (" + code + ")" : ""));
-      }
+      plugin = await inspectPackage({ id, source: new TextDecoder("utf-8", { fatal: true }).decode(bytes) });
       validatePlugin(plugin, id);
       check(plugin.version === pin, id + " version mismatch");
       rulesId = id + "@" + pin + ":" + digest;

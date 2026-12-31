@@ -3,14 +3,13 @@
  * 回合开始时把 AgentView POST 到 Agent 注册的 callback URL（HMAC-SHA256 签名）：
  *   - 200 + {action}：同步出招（v0 唯一支持的模式）
  *   - 202：异步模式 v0 暂不支持，直接返回交由超时默认兜底
- *   - 5xx：最多重试 3 次
+ *   - 5xx：同一回合最多投递 3 次
  * 非法动作：平台推送 action.rejected（附 error + legal_actions），Agent 可自纠
  */
 
 import { createHmac } from "node:crypto";
 import type { Action, AgentView, SubmitOptions, SubmitResult } from "../protocol.ts";
 import type { SeatDriver } from "../arena/match.ts";
-import { withTimeout } from "../util.ts";
 
 /** Agent 回调体：动作 + 可选的提交注解（nonce/turn 与 HTTP 通道同义） */
 interface AgentReply {
@@ -18,6 +17,29 @@ interface AgentReply {
   reasoning?: string;
   nonce?: string;
   turn?: number;
+}
+
+type Submit = (a: Action, opts?: SubmitOptions) => SubmitResult | Promise<SubmitResult>;
+const maxReplyBytes = 256 * 1024;
+
+/** 同时检查声明长度和实际解压后的响应大小，分块发送也受限。 */
+async function readReply(response: Response): Promise<AgentReply | undefined> {
+  if (!response.body || Number(response.headers.get("content-length")) > maxReplyBytes) return;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxReplyBytes) return;
+      chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export interface WebhookDriverOptions {
@@ -35,6 +57,7 @@ export class WebhookSeatDriver implements SeatDriver {
   private readonly secret: string;
   private readonly timeoutMs: number;
   private readonly slim: boolean;
+  private pending?: AbortController;
 
   constructor(opts: WebhookDriverOptions) {
     this.name = opts.name;
@@ -44,7 +67,30 @@ export class WebhookSeatDriver implements SeatDriver {
     this.slim = opts.slim === true;
   }
 
-  async act(view: AgentView, submit: (a: Action, opts?: SubmitOptions) => SubmitResult): Promise<void> {
+  reset(): void {
+    this.pending?.abort();
+    this.pending = undefined;
+  }
+
+  async act(view: AgentView, submit: Submit): Promise<void> {
+    this.reset();
+    const remaining = Math.min(this.timeoutMs, (view.deadline_ms ?? Infinity) - Date.now());
+    if (remaining <= 0) return;
+    const controller = this.pending = new AbortController();
+    const { signal } = controller;
+    // 整个回合共用时限，含重试、响应体读取和异步校验。
+    const timer = setTimeout(() => controller.abort(), remaining);
+    const stopped = new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    try {
+      await Promise.race([this.deliver(view, submit, signal), stopped]);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      if (this.pending === controller) this.pending = undefined;
+    }
+  }
+
+  private async deliver(view: AgentView, submit: Submit, signal: AbortSignal): Promise<void> {
     // slim 席位：推送帧省略 history（wh9-h1 实测全量 14.9KB/推送；完整历史由 Agent 凭 seat_token 走 /events?since= 增量补拉）
     const pushView: AgentView = this.slim ? { ...view, history: [], history_truncated: true } : view;
     let payload: Record<string, unknown> = { event: "turn.start", view: pushView };
@@ -55,48 +101,40 @@ export class WebhookSeatDriver implements SeatDriver {
     // 只能干等到超时兜底。故换 payload 即换 id。
     const newDeliveryId = (): string => "d-" + Math.random().toString(36).slice(2, 12);
     let deliveryId = newDeliveryId();
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
       const body = JSON.stringify(payload);
       const sig = createHmac("sha256", this.secret).update(body).digest("hex");
-      let json: AgentReply | null = null;
+      let json: AgentReply | undefined;
       try {
-        const res = await withTimeout(
-          fetch(this.url, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "x-arena-event": String(payload.event),
-              "x-arena-delivery": deliveryId,
-              "x-arena-signature": "sha256=" + sig,
-            },
-            body,
-          }),
-          this.timeoutMs,
-        );
-        if (res.status === 200) {
-          json = (await res.json()) as AgentReply;
-        } else if (res.status === 202) {
+        const res = await fetch(this.url, {
+          method: "POST", signal, redirect: "error",
+          headers: {
+            "content-type": "application/json",
+            "x-arena-event": String(payload.event),
+            "x-arena-delivery": deliveryId,
+            "x-arena-signature": "sha256=" + sig,
+          },
+          body,
+        });
+        if (res.status !== 200) {
+          await res.body?.cancel();
+          if (res.status >= 500) continue;
           return;
-        } else if (res.status < 500) {
-          return; // Agent 明确拒绝（4xx）：不重试
-        } else {
-          // r9 wh9-h2【高】修复：5xx 重试——原实现落到循环末尾 return，"最多重试 3 次"
-          // 的文档承诺从未生效（实测 500 后仅 1 次投递即兜底弃票）
-          continue;
         }
+        json = await readReply(res);
       } catch {
         return; // 网络错误/超时：交由超时默认动作兜底
       }
-      if (json && json.action) {
+      if (!signal.aborted && json?.action) {
         // r30c：此前只转发 reasoning——Agent 即便在回调体里带 nonce / turn 也被丢掉了。
         // 结果是 webhook 通道既拿不到幂等重试保护，也无法启用陈旧视图保护（与 HTTP 通道能力不对等）。
         const opts: SubmitOptions = {};
         if (typeof json.reasoning === "string") opts.reasoning = json.reasoning.slice(0, 500);
         if (typeof json.nonce === "string") opts.nonce = json.nonce.slice(0, 64);
         if (typeof json.turn === "number" && Number.isInteger(json.turn)) opts.turn = json.turn;
-        const r = submit(json.action, opts);
-        if (r.ok) return;
-        payload = { event: "action.rejected", error: r.error, legal_actions: r.legal_actions, view };
+        const r = await submit(json.action, opts);
+        if (signal.aborted || r.ok || /^(MATCH_FINISHED|STALE_VIEW|NOT_YOUR_TURN|DUPLICATE_ACTION)(?:[：:]|$)/.test(r.error)) return;
+        payload = { event: "action.rejected", error: r.error, legal_actions: r.legal_actions, view: pushView };
         deliveryId = newDeliveryId(); // 新事件 → 新 id（同 id 重投会被去重逻辑吞掉）
         continue;
       }

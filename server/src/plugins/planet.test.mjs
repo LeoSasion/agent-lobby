@@ -29,10 +29,11 @@ async function planet(games, run) {
     });
     const closed = once(child, "close");
     let log = "";
+    let completed = false;
     child.stderr.on("data", chunk => { log += chunk; });
     try {
       const port = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Server startup timed out\n" + log)), 10000);
+        const timer = setTimeout(() => reject(new Error("Server startup timed out\n" + log)), 30000);
         child.stdout.on("data", chunk => {
           log += chunk;
           const address = log.match(/http:\/\/localhost:(\d+)\b/);
@@ -52,18 +53,19 @@ async function planet(games, run) {
           method: body ? "POST" : "GET",
           headers: { "content-type": "application/json", ...headers },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(20000),
         });
         const json = await response.json();
         assert.equal(response.status, status, path + " " + JSON.stringify(json));
         return json;
       };
       await run(api, `http://127.0.0.1:${port}`);
+      completed = true;
     } finally {
       child.kill("SIGTERM");
       const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
       const [code] = await closed.finally(() => clearTimeout(timer));
-      assert.equal(code, 0, log);
+      if (completed) assert.equal(code, 0, log); // Preserve the original startup or test failure.
     }
     return JSON.parse(await readFile(data, "utf8"));
   } finally {
@@ -73,7 +75,7 @@ async function planet(games, run) {
 
 async function playRace(api, players) {
   const path = "/matches/" + players[0].match_id;
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 25000;
   while (Date.now() < deadline) {
     for (const player of players) {
       const headers = { "x-seat-token": player.seat_token };

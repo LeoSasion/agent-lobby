@@ -59,7 +59,7 @@ test("SDK exposes installed rules and requires an explicit retry when listing te
   assert.equal((await api.roomStatus(room.roomId)).players, 1);
 });
 
-test("MCP exposes plugin capabilities and forwards optional terms on all three entry points", { timeout: 10000 }, async t => {
+test("MCP exposes plugin capabilities and forwards optional terms on all three entry points", { timeout: 45000 }, async t => {
   const { api, requests, dir, rulesId } = await planet(t);
   const game = "star_race";
   const { roomId } = await api.createRoom({ game });
@@ -101,7 +101,7 @@ test("MCP exposes plugin capabilities and forwards optional terms on all three e
   assert.match(ticket.content[0].text, /已进入匹配队列/);
 });
 
-test("SDK and CLI finish a third-party game with its own terminal phase", { timeout: 10000 }, async t => {
+test("SDK and CLI finish a third-party game with its own terminal phase", { timeout: 45000 }, async t => {
   const { api, rulesId } = await planet(t, "landed");
   const opts = { game: "star_race", rulesId, records: "session" };
   const match = await api.quickstart(opts);
@@ -116,7 +116,7 @@ test("SDK and CLI finish a third-party game with its own terminal phase", { time
   const cli = await api.quickstart(opts);
   const script = fileURLToPath(new URL("../cli/play.ts", import.meta.url));
   const { stdout } = await promisify(execFile)(process.execPath,
-    ["--experimental-strip-types", script, api.url, cli.matchId, cli.seatToken], { timeout: 5000 });
+    ["--experimental-strip-types", script, api.url, cli.matchId, cli.seatToken], { timeout: 20000 });
   assert.match(stdout, /drift/);
   assert.match(stdout, /对局结束/);
   assert.doesNotMatch(stdout, /被拒/);

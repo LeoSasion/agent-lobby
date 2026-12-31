@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { loadCatalog } from "./catalog.ts";
 import { houseBotsFor } from "../bots/registry.ts";
 import { createOthello } from "../games/othello.ts";
@@ -94,7 +95,7 @@ async function withGateway(f, games, check) {
   const api = async (path, status = 200, body) => {
     const response = await fetch("http://127.0.0.1:" + server.address().port + "/api/v1" + path, {
       method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(20000),
     });
     const json = await response.json();
     assert.equal(response.status, status, path + " " + JSON.stringify(json).slice(0, 300));
@@ -108,10 +109,17 @@ async function withGateway(f, games, check) {
   }
 }
 
+async function settled(gw, id) {
+  const rm = gw.matches.get(id);
+  const until = Date.now() + 25000;
+  while (!rm.result && Date.now() < until) await delay(10);
+  assert.ok(rm.result, "match did not settle");
+  return rm;
+}
+
 async function finish(gw, exhibition = false) {
   const id = gw.startBotMatch(race.id, exhibition);
-  const rm = gw.matches.get(id);
-  for (let i = 0; i < 100 && !rm.result; i++) await new Promise(resolve => setImmediate(resolve));
+  const rm = await settled(gw, id);
   assert.ok(rm.result?.events.some(e => e.type === "ship_moved"));
   return id;
 }
@@ -246,7 +254,9 @@ test("a failed ranked plugin never credits the local board or runs again for a r
   const f = await files(t);
   await writeFile(f.module, source.replace("init(seats) {", 'init(seats) { throw new Error("private example");'));
   await withGateway(f, [{ ...race, records: "ranked" }], async (gw, api) => {
-    const path = "/matches/" + gw.startBotMatch(race.id);
+    const id = gw.startBotMatch(race.id);
+    await settled(gw, id);
+    const path = "/matches/" + id;
     const replay = await api(path + "/replay");
     assert.equal(replay.events.at(-1).type, "match_failed");
     assert.doesNotMatch(JSON.stringify(replay), /private example/);

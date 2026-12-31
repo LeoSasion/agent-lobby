@@ -54,6 +54,7 @@ export function replayToState(
   const rng = mulberry32(started.data.seed as number);
   const seats = started.data.seats as SeatId[];
   let state: unknown = game.init(seats, rng);
+  game.initialEvents?.(state);
   for (const ev of events) {
     if (ev.seq > uptoSeq) break;
     if (ev.type !== "acted") continue;

@@ -6,6 +6,7 @@
 import type { GameModule } from "../games/types.ts";
 import type { SeatId } from "../protocol.ts";
 import { Match } from "./match.ts";
+import { createIsolatedMatch } from "../plugins/isolated.ts";
 import type { SeatDriver } from "./match.ts";
 
 export interface CreateMatchOptions {
@@ -29,7 +30,7 @@ export function createMatch(opts: CreateMatchOptions): Match {
   }
   const map = new Map<SeatId, SeatDriver>();
   opts.drivers.forEach((d, i) => map.set(i + 1, d));
-  return new Match({
+  const options = {
     id: opts.id,
     game: opts.game,
     drivers: map,
@@ -38,5 +39,6 @@ export function createMatch(opts: CreateMatchOptions): Match {
     graceMs: opts.graceMs,
     minPhaseMs: opts.minPhaseMs,
     botSeats: opts.botSeats,
-  });
+  };
+  return createIsolatedMatch(options) ?? new Match(options);
 }

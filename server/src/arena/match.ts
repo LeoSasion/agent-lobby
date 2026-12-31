@@ -225,11 +225,11 @@ export class Match {
   private readonly botSeats: Set<SeatId>;
   private firstStep = true;
   private readonly rng: Rng;
-  private readonly store = new EventStore();
+  protected readonly store = new EventStore();
   private readonly gameEvents: RecordedGameEvent[] = [];
   private state!: unknown;
   private started = false;
-  private finished = false;
+  protected finished = false;
   private lastPhaseKey = "";
   private received = new Map<SeatId, Action>();
   private reasons = new Map<SeatId, string>();
@@ -238,11 +238,11 @@ export class Match {
   /** nonce → {seat, turn}：幂等重试绑定回合——跨回合重试不再是隐式成功 */
   private nonceOwners = new Map<string, { seat: SeatId; turn: number }>();
   /** 回合序号：每次 step() 递增，用于 nonce 与回合绑定 */
-  private turnSeq = 0;
+  protected turnSeq = 0;
   /** 当前是否处在某个 step 的收集窗口内（step() 开头置 true、收尾置 false） */
   private inStep = false;
   private turnDeadline: number | null = null;
-  private result: MatchResult | null = null;
+  protected result: MatchResult | null = null;
 
   constructor(opts: MatchOptions) {
     this.id = opts.id ?? randomId("m");
@@ -332,6 +332,11 @@ export class Match {
       gameEvents: this.gameEvents,
     };
     return this.result;
+  }
+
+  /** 网关读取局面时允许规则在独立进程内执行。 */
+  async readView(viewer: SeatId | "spectator"): Promise<AgentView> {
+    return this.viewFor(viewer);
   }
 
   /** 组装 AgentView：viewOf 是信息隔离唯一出口 */
@@ -429,7 +434,7 @@ export class Match {
     this.store.append("phase_started", { phase, round });
   }
 
-  private async step(active: SeatId[]): Promise<void> {
+  protected async step(active: SeatId[]): Promise<void> {
     this.turnSeq += 1;
     this.inStep = true;
     try {
@@ -529,7 +534,7 @@ export class Match {
   }
 
   /** 框架兜底：任何内核/游戏模块异常都以 match_failed 优雅终局，绝不留僵尸对局 */
-  private fail(reason: string, readState = true): MatchResult {
+  protected fail(reason: string, readState = true): MatchResult {
     if (this.result) return this.result;
     let scores: Record<SeatId, number> = {};
     let placements: MatchResult["placements"] = [];
@@ -590,7 +595,7 @@ export class Match {
     return this.inStep ? this.turnSeq : this.turnSeq + 1;
   }
 
-  private trySubmit(seat: SeatId, action: Action, opts?: SubmitOptions): SubmitResult {
+  protected trySubmit(seat: SeatId, action: Action, opts?: SubmitOptions): SubmitResult {
     if (this.finished) return { ok: false, error: "MATCH_FINISHED", legal_actions: [] };
 
     // 幂等重试（绑定消费回合）：

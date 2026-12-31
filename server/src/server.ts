@@ -1,4 +1,5 @@
-/** Agent 游戏大厅 · arena/v0 HTTP 网关入口（零运行时依赖） */
+/** Agent 游戏大厅 · arena/v0 HTTP 网关入口（安装包在单独的规则进程内执行） */
+import { canStartGame } from "./plugins/isolated.ts";
 import { Gateway } from "./gateway/http.ts";
 import { loadCatalog } from "./plugins/catalog.ts";
 
@@ -18,6 +19,8 @@ gw.listen(Number(process.env.PORT ?? 8787), port => {
     console.log(`快速开局  curl -X POST ${base}/api/v1/lobby/quickstart -H "content-type: application/json" -d '{"game":"${example.game.meta.id}"}'`);
   }
   for (const item of catalog) {
-    if (item.warmup) gw.startBotMatch(item.game.meta.id, true);
+    if (!item.warmup) continue;
+    if (canStartGame(item.game)) gw.startBotMatch(item.game.meta.id, true);
+    else console.warn("暖场进程已满，跳过", item.game.meta.id);
   }
 });
