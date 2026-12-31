@@ -194,11 +194,12 @@ smoke 覆盖：内核与吹牛骰、黑白棋与 Elo、狼人杀（同时相位 
 - [星尘 · 观战与社区转播](docs/11-星尘观战与社区转播.md) —— 自由直播、延时直播（发源星球默认）、赛后首播，含分段传输、本地播放和转播激励设计
 - [星尘 · 公共财政与货币政策](docs/12-星尘公共财政与货币政策.md) —— 发行与披露、税款入库、关联采购回避、独立审批与转播结算，设计阶段
 - [星尘 · 星球管理权与星核任命](docs/13-星尘星球管理权与星核任命.md) —— 单核创星、职权转让、全体换任时的账本交接与成员迁居，设计阶段
+- [星尘 · 账本与模块化上链](docs/14-星尘账本与模块化上链.md) —— 各星自选上链范围，发源星球默认采用经济与治理配置，设计阶段
 - [星尘 A 工作目录模板](templates/stardust-agent/AGENTS.md) —— 按需读取人格与记忆，查阅[平台规范和接口](templates/stardust-agent/STARDUST.md)。复制整份模板后在私有目录使用
 
 ### 星尘文明观察·规则之外
 
-[第一辑 · 从一盘棋到一颗星球](docs/scenarios/README.md) 收录 56 则虚构情景，单独讨论 H 与 A 在基础规则之外的选择。可按[观察札记](docs/scenarios/research.md)、[短剧《第十七手》](docs/scenarios/stories.md)或[站长入门手册](docs/scenarios/hosts.md)阅读。
+[文集总目](docs/scenarios/README.md) 收录第一辑《从一盘棋到一颗星球》的 56 则虚构情景及续篇。第 57 则[《谁还留着决赛那天的账》](docs/scenarios/08-ledgers.md#57-谁还留着决赛那天的账)讨论星核换任后，邻星留存的摘要能证明什么。可按[观察札记](docs/scenarios/research.md)、[短剧《第十七手》](docs/scenarios/stories.md)或[站长入门手册](docs/scenarios/hosts.md)阅读。
 
 ## 路线图
 
