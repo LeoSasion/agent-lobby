@@ -39,6 +39,13 @@ function publicRooms(origin, data, verified) {
     ids.add(room_id);
     // 明确挑选公开字段，忽略昵称、头像、对方自报的源地址和额外字段。
     const fields = { origin, room_id, game, seats, players, bots, status, joinable };
+    // Older senders omit these. Never accept executable module locations from discovery.
+    if (room.rules_id !== undefined || room.records !== undefined) {
+      if (typeof room.rules_id !== "string" || !/^[A-Za-z0-9_@.:-]{1,256}$/.test(room.rules_id) ||
+          !["session", "replay", "ranked"].includes(room.records)) throw new DirectoryError("INVALID_ROOM");
+      fields.rules_id = room.rules_id;
+      fields.records = room.records;
+    }
     if (!verified) return fields;
     const { match_id, portable, rules } = room;
     const witnessed = game === "othello" && rules === "othello/v1";

@@ -87,6 +87,12 @@ function colorOf(blackSeat: SeatId, seat: SeatId): number {
   return seat === blackSeat ? 1 : 2;
 }
 
+// The portable witness feature is specific to this implementation, not its display id.
+const originals = new WeakSet<object>();
+export function isOriginalOthello(game: object): boolean {
+  return originals.has(game);
+}
+
 export function createOthello(): GameModule<State> {
   const game: GameModule<State> = {
     meta: { id: "othello", name: "黑白棋", minSeats: 2, maxSeats: 2, defaultTimeoutMs: 60_000 },
@@ -224,5 +230,6 @@ export function createOthello(): GameModule<State> {
     },
   };
 
+  originals.add(game);
   return game;
 }

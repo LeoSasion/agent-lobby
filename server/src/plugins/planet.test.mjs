@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const serverDir = fileURLToPath(new URL("../../", import.meta.url));
+const race = { id: "star_race", version: "1.0.0", module: "./star-race.mjs" };
+
+// Exercise the shipped entry point with an actual catalog outside the repository.
+async function planet(games, run) {
+  const dir = await mkdtemp(join(tmpdir(), "arena-planet-"));
+  const catalog = join(dir, "games.json");
+  const data = join(dir, "state.json");
+  try {
+    await copyFile(join(serverDir, "examples/star-race.mjs"), join(dir, "star-race.mjs"));
+    const manual = (await readFile(join(dir, "star-race.mjs"), "utf8")).replace("export default {", "const plugin = {");
+    await writeFile(join(dir, "manual.mjs"), manual + "\ndelete plugin.createBot; export default plugin;");
+    await writeFile(catalog, JSON.stringify({ games }));
+    const child = spawn(process.execPath, ["--experimental-strip-types", "src/server.ts"], {
+      cwd: serverDir,
+      env: { ...process.env, PORT: "0", ARENA_GAME_CATALOG: catalog, ARENA_DATA_FILE: data,
+        ARENA_ORIGIN: undefined, ARENA_TRUSTED_ISSUERS: undefined },
+    });
+    const closed = once(child, "close");
+    let log = "";
+    child.stderr.on("data", chunk => { log += chunk; });
+    try {
+      const port = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Server startup timed out\n" + log)), 10000);
+        child.stdout.on("data", chunk => {
+          log += chunk;
+          const address = log.match(/http:\/\/localhost:(\d+)\b/);
+          if (address) {
+            clearTimeout(timer);
+            resolve(Number(address[1]));
+          }
+        });
+        closed.then(() => {
+          clearTimeout(timer);
+          reject(new Error("Server exited during startup\n" + log));
+        }, reject);
+      });
+      assert.ok(port > 0, log);
+      const api = async (path, body, status = 200, headers = {}) => {
+        const response = await fetch(`http://127.0.0.1:${port}/api/v1${path}`, {
+          method: body ? "POST" : "GET",
+          headers: { "content-type": "application/json", ...headers },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(3000),
+        });
+        const json = await response.json();
+        assert.equal(response.status, status, path + " " + JSON.stringify(json));
+        return json;
+      };
+      await run(api);
+    } finally {
+      child.kill("SIGTERM");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
+      const [code] = await closed.finally(() => clearTimeout(timer));
+      assert.equal(code, 0, log);
+    }
+    return JSON.parse(await readFile(data, "utf8"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function playRace(api, players) {
+  const path = "/matches/" + players[0].match_id;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    for (const player of players) {
+      const headers = { "x-seat-token": player.seat_token };
+      const view = await api(path + "/view", undefined, 200, headers);
+      if (view.result) {
+        const replay = await api(path + "/replay");
+        assert.equal(replay.finished, true);
+        assert.deepEqual(replay.scores, view.result.scores);
+        assert.equal(replay.events.filter(e => e.type === "ship_moved").at(-1)?.data.position, 11);
+        assert.equal(replay.ratings, null);
+        return;
+      }
+      if (!view.you.active) continue;
+      const move = await api(path + "/actions", { action: { type: "drift" }, turn: view.turn }, 200, headers);
+      assert.equal(move.applied, true);
+    }
+    await delay(10);
+  }
+  assert.fail("star_race did not finish in time");
+}
+
+test("an empty planet advertises no games, opens no rooms and signs no Othello games", async () => {
+  await planet([], async api => {
+    assert.deepEqual((await api("")).games, []);
+    assert.deepEqual((await api("/games")).games, []);
+    assert.deepEqual((await api("/matches")).matches, []);
+    assert.deepEqual((await api("/network/node")).rules, []);
+    for (const endpoint of ["quickstart", "rooms", "queue"]) {
+      await api("/lobby/" + endpoint, { game: "othello" }, 404);
+    }
+  });
+});
+
+test("a planet can list an installed game, play it and leave no match history on disk", async () => {
+  const snapshot = await planet([{ id: "othello" }, race], async api => {
+    const { games } = await api("/games");
+    assert.deepEqual(games.map(g => g.id), ["othello", "star_race"]);
+    assert.equal(games[0].source, "builtin");
+    assert.equal(games[1].source, "installed");
+    assert.equal(games[1].author, "灯塔星 · 晚灯");
+    assert.equal(games[1].version, race.version);
+    assert.equal(games[1].house_bots, true);
+    assert.equal(games[1].records, "session");
+    assert.deepEqual((await api("/matches")).matches, []);
+    await api("/lobby/quickstart", { game: "liars_dice" }, 404);
+    const player = await api("/lobby/quickstart", { game: race.id });
+    await playRace(api, [player]);
+    assert.deepEqual((await api("/leaderboard/star_race")).leaderboard, []);
+  });
+  assert.deepEqual(snapshot.matches, []);
+  assert.deepEqual(snapshot.known_ids, []);
+  assert.deepEqual(snapshot.ratings, {});
+});
+
+test("an installed game without a bot refuses bot fill but accepts two players", async () => {
+  await planet([{ ...race, module: "./manual.mjs" }], async api => {
+    assert.equal((await api("/games")).games[0].house_bots, false);
+    await api("/lobby/quickstart", { game: race.id }, 409);
+    const host = await api("/lobby/rooms", { game: race.id, name: "host" }, 201);
+    const path = "/lobby/rooms/" + host.room_id;
+    await api(path + "/start", { join_token: host.join_token, bots_filled: true }, 409);
+    const guest = await api(path + "/join", { name: "guest" });
+    assert.equal(guest.status, "started");
+    const players = await Promise.all([host, guest].map(p =>
+      api(path, undefined, 200, { "x-room-token": p.join_token })));
+    assert.equal(players[0].match_id, players[1].match_id);
+    await playRace(api, players);
+  });
+});

@@ -26,6 +26,10 @@ import { createMatch } from "../arena/lobby.ts";
 import { replayToState } from "../arena/replay.ts";
 import { RatingStore } from "../arena/rating.ts";
 import type { RatingDelta, RatingRecord } from "../arena/rating.ts";
+import { isOriginalOthello } from "../games/othello.ts";
+import { builtinGame } from "../plugins/builtins.ts";
+import { validatePlugin } from "../plugins/catalog.ts";
+import type { ListedGame, Records } from "../plugins/types.ts";
 import { houseBotsFor } from "../bots/registry.ts";
 import { WebhookSeatDriver } from "./webhook.ts";
 import { randomId, withTimeout } from "../util.ts";
@@ -152,6 +156,8 @@ interface RunningMatch {
   witness?: { roomId: string; players: string[] };
   match: Match;
   gameId: string;
+  rulesId: string;
+  records: Records;
   startedAt: number;
   seatTokens: Map<string, SeatId>;
   httpDrivers: Map<SeatId, HttpSeatDriver>;
@@ -243,7 +249,7 @@ function freshKey(): string {
 }
 
 export class Gateway {
-  private games = new Map<string, GameModule<unknown>>();
+  private games = new Map<string, ListedGame>();
   private agents = new Map<string, LocalAgent>();
   private matches = new Map<string, RunningMatch>();
   private rooms = new Map<string, Room>();
@@ -265,6 +271,7 @@ export class Gateway {
   private persistTimer: ReturnType<typeof setInterval> | null = null;
   private server: Server | null = null;
 
+  private readonly catalogConfigured: boolean;
   private origin?: string;
   private trustedIssuers: readonly string[];
   private node?: RoomNode;
@@ -275,25 +282,73 @@ export class Gateway {
   private networkRevision = 0;
   private savedRevision = 0;
 
-  constructor(dataFile?: string, options: { origin?: string; trustedIssuers?: readonly string[] } = {}) {
+  constructor(dataFile?: string, options: { origin?: string; trustedIssuers?: readonly string[]; catalog?: readonly ListedGame[] } = {}) {
     this.origin = options.origin === undefined ? undefined : normalizeOrigin(options.origin);
     this.trustedIssuers = [...new Set(options.trustedIssuers ?? [])];
     for (const key of this.trustedIssuers) parsePublic(key);
     const here = dirname(fileURLToPath(import.meta.url));
     this.dataFile = dataFile ?? join(here, "..", "..", "..", "data", "arena-state.json");
+    this.catalogConfigured = options.catalog !== undefined;
+    for (const entry of options.catalog ?? []) this.install(entry);
     this.ready = this.loadState();
   }
 
+  /** Compatibility for trusted code embedding the gateway without a station catalog. */
   registerGame(game: GameModule<unknown>): void {
-    this.games.set(game.meta.id, game);
+    const id = game.meta.id;
+    const builtin = builtinGame(id);
+    if (id === "othello" && !isOriginalOthello(game)) throw new Error("Reserved witness rules: " + id);
+    this.install({
+      apiVersion: 1, author: builtin?.author ?? "embedded", version: builtin?.version ?? "1.0.0",
+      game, createBot: builtin?.createBot, factions: builtin?.factions, minPhaseMs: builtin?.minPhaseMs,
+      source: builtin ? "builtin" : "embedded",
+      rulesId: id, records: "ranked", warmup: false,
+    });
   }
 
-  listen(port: number, onReady?: () => void): void {
+  private install(entry: ListedGame): void {
+    const id = entry.game.meta.id;
+    validatePlugin(entry, id);
+    if (this.games.has(id)) throw new Error("Duplicate game: " + id);
+    this.games.set(id, entry);
+  }
+
+  /** Only the original Othello rules have a verifier. Witnesses imply durable receipts. */
+  private supportsWitness(gameId: string): boolean {
+    const item = this.games.get(gameId);
+    return gameId === "othello" && item?.source === "builtin" &&
+      item.rulesId === "othello" && isOriginalOthello(item.game) && item.records !== "session";
+  }
+
+  private listingTerms(id: string) {
+    const entry = this.games.get(id)!;
+    return { rules_id: entry.rulesId, records: entry.records };
+  }
+
+  /** Optional for arena/v0 participants. Check before creating a guest, ticket or seat. */
+  private checkTerms(id: string, body: Record<string, unknown>) {
+    const terms = this.listingTerms(id);
+    if ((body.rules_id !== undefined && body.rules_id !== terms.rules_id) ||
+        (body.records !== undefined && body.records !== terms.records)) {
+      throw new NetworkError("GAME_TERMS_CHANGED", 409);
+    }
+  }
+
+  private replayGame(rm: RunningMatch): GameModule<unknown> | undefined {
+    const current = this.games.get(rm.gameId);
+    return current?.rulesId === rm.rulesId ? current.game : undefined;
+  }
+
+  listen(port: number, onReady?: (port: number) => void): void {
     const server = createServer((req, res) => {
       this.handle(req, res).catch((e) => this.failErr(res, e));
     });
     this.server = server;
-    server.listen(port, () => { void this.ready.then(() => onReady?.()); });
+    server.listen(port, () => {
+      const address = server.address();
+      const bound = address && typeof address !== "string" ? address.port : port;
+      void this.ready.then(() => onReady?.(bound));
+    });
     // 定期持久化（30s）
     this.persistTimer = setInterval(() => {
       // r30：长跑内存治理放在落盘之前——先释放，再写盘
@@ -343,6 +398,7 @@ export class Gateway {
   private async writeSnapshot(): Promise<void> {
     await this.ready;
     const records = [...this.matches.values()]
+      .filter(rm => rm.records !== "session")
       .sort((a, b) => a.startedAt - b.startedAt)
       .slice(-100) // 最多保留 100 场（含中止快照），最老的挤出
       .map((rm) => {
@@ -350,6 +406,8 @@ export class Gateway {
         return {
           match_id: rm.match.id,
           game: rm.gameId,
+          rules_id: rm.rulesId,
+          records: rm.records,
           started_at: rm.startedAt,
           // 在飞快照统一标注中止（列表可见）；终局沿用原 headline
           headline: finished ? rm.headline : "进程退出时进行中（已中止）",
@@ -407,9 +465,12 @@ export class Gateway {
     const finishedOldestFirst = [...this.matches.values()]
       .filter((rm) => rm.match.isFinished())
       .sort((a, b) => a.startedAt - b.startedAt);
+    // A burst of session-only matches must not evict the persistent replay window.
+    const keep = new Set(finishedOldestFirst.filter(rm => rm.records !== "session").slice(-100));
     let over = this.matches.size - 400;
     for (const rm of finishedOldestFirst) {
       if (over <= 0) break;
+      if (keep.has(rm)) continue;
       this.matches.delete(rm.match.id);
       this.guesses.delete(rm.match.id); // 竞猜票池随对局一起回收（此前会永久留在内存）
       over--;
@@ -421,7 +482,8 @@ export class Gateway {
     const ttl = 12 * 3600_000;
     const now = Date.now();
     for (const [id, r] of this.rooms) {
-      if (r.status === "waiting" && now - r.createdAt > ttl) this.rooms.delete(id);
+      if ((r.status === "waiting" && now - r.createdAt > ttl) ||
+          (r.status === "started" && r.matchId && !this.matches.has(r.matchId))) this.rooms.delete(id);
     }
   }
 
@@ -442,6 +504,8 @@ export class Gateway {
         matches?: {
           match_id: string;
           game: string;
+          rules_id?: string;
+          records?: "replay" | "ranked";
           started_at: number;
           headline: string | null;
           seats: Record<string, string>;
@@ -482,6 +546,8 @@ export class Gateway {
             this.matches.set(m.match_id, {
               match: new RestoredMatch(m.match_id, { events: m.events, scores: m.scores, aborted: m.aborted === true }),
               gameId: m.game,
+              rulesId: m.rules_id ?? m.game,
+              records: m.records ?? "ranked",
               startedAt: m.started_at,
               seatTokens: new Map(),
               httpDrivers: new Map(),
@@ -540,11 +606,11 @@ export class Gateway {
     const node = await this.roomNode();
     const route = req.method + " " + path;
     if (route === "GET /node") {
-      return this.json(res, 200, { origin, issuer: node.issuer, rules: [OTHELLO_RULES] });
+      return this.json(res, 200, { origin, issuer: node.issuer, rules: this.supportsWitness("othello") ? [OTHELLO_RULES] : [] });
     }
     if (route === "GET /rooms") {
       const rooms = this.listedRooms(null, true).map(r => ({
-        room_id: r.id, game: r.game, seats: r.seats, players: r.players.length, bots: r.botFilled ?? 0,
+        room_id: r.id, game: r.game, ...this.listingTerms(r.game), seats: r.seats, players: r.players.length, bots: r.botFilled ?? 0,
         status: r.status, match_id: r.matchId, joinable: r.status === "waiting" && r.players.length < r.seats,
         portable: !!r.portable, rules: r.portable ? OTHELLO_RULES : null,
       }));
@@ -590,6 +656,8 @@ export class Gateway {
     if (route === "GET /growth") return this.json(res, 200, { subject, growth: node.ledger.summary(subject) });
     if (route === "GET /receipts") return this.json(res, 200, { subject, receipts: node.ledger.forSubject(subject) });
     if (route === "POST /receipts") {
+      // A legacy embedded identity-only node can import evidence without hosting games.
+      if (this.catalogConfigured && !this.supportsWitness("othello")) throw new NetworkError("UNSUPPORTED_RULES", 409);
       const body = await readJson(req);
       let status;
       try { status = node.ledger.accept(body, subject); }
@@ -765,8 +833,9 @@ export class Gateway {
         return this.err(res, 401, "AUTH_INVALID", "缺少或无效的 Bearer api_key（GET /agents/me 需注册时返回的 api_key）", { path: "/api/v1/agents/me" });
       }
       const ratings: Record<string, RatingRecord & { reasoning_rate: number | null }> = {};
-      for (const gameId of this.games.keys()) {
-        const r = this.ratings.peek(gameId, known.agent_id);
+      for (const [gameId, entry] of this.games) {
+        if (entry.records !== "ranked") continue;
+        const r = this.ratings.peek(entry.rulesId, known.agent_id);
         if (r) ratings[gameId] = { ...r, reasoning_rate: reasoningRate(r) };
       }
       return this.json(res, 200, {
@@ -790,8 +859,9 @@ export class Gateway {
         return this.err(res, 404, "AGENT_NOT_FOUND", "选手不存在（agent_id 见 /api/v1/leaderboard/:game 或注册响应）", { agent_id: agentId, path: `/api/v1/agents/${agentId}` });
       }
       const ratings: Record<string, RatingRecord & { reasoning_rate: number | null }> = {};
-      for (const gameId of this.games.keys()) {
-        const r = this.ratings.peek(gameId, agentId);
+      for (const [gameId, entry] of this.games) {
+        if (entry.records !== "ranked") continue;
+        const r = this.ratings.peek(entry.rulesId, agentId);
         if (r) ratings[gameId] = { ...r, reasoning_rate: reasoningRate(r) };
       }
       const house = agentId.startsWith("house:");
@@ -805,7 +875,7 @@ export class Gateway {
       const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
       const perPage = 20;
       const mine = [...this.matches.values()]
-        .filter((rm) => rm.match.isFinished() && [...rm.seatAgents.values()].includes(agentId))
+        .filter((rm) => rm.records !== "session" && rm.match.isFinished() && [...rm.seatAgents.values()].includes(agentId))
         .sort((a, b) => b.startedAt - a.startedAt);
       const slice = mine.slice((page - 1) * perPage, page * perPage);
       return this.json(res, 200, {
@@ -820,6 +890,7 @@ export class Gateway {
           return {
             match_id: rm.match.id,
             game: rm.gameId,
+            rules_id: rm.rulesId, records: rm.records,
             started_at: rm.startedAt,
             headline: rm.headline,
             my_seat: mySeat ?? null,
@@ -839,6 +910,7 @@ export class Gateway {
         .map((rm) => ({
           match_id: rm.match.id,
           game: rm.gameId,
+          rules_id: rm.rulesId, records: rm.records,
           finished: rm.match.isFinished(),
           // r15：中止壳显式标记（落盘时仍在飞，无终局比分）——大厅可显示「已中止」而非伪「已结束」
           aborted: rm.aborted === true,
@@ -852,8 +924,11 @@ export class Gateway {
     }
     if (method === "GET" && path === "/api/v1/games") {
       return this.json(res, 200, {
-        games: [...this.games.values()].map((g) => ({
+        games: [...this.games.values()].map(({ game: g, author, version, source, rulesId, records, createBot }) => ({
           id: g.meta.id,
+          source, author, version, records, rules_id: rulesId,
+          house_bots: !!createBot,
+          portable: this.supportsWitness(g.meta.id),
           name: g.meta.name,
           min_seats: g.meta.minSeats,
           max_seats: g.meta.maxSeats,
@@ -897,7 +972,9 @@ export class Gateway {
     }
     const lb = /^\/api\/v1\/leaderboard\/([^/]+)$/.exec(path);
     if (method === "GET" && lb) {
-      const rows = this.ratings.leaderboard(lb[1]).map((row) => ({
+      const entry = this.games.get(lb[1]);
+      const table = entry?.records === "ranked" ? this.ratings.leaderboard(entry.rulesId) : [];
+      const rows = table.map((row) => ({
         ...row,
         name: this.nameOf(row.agent),
         house: row.agent.startsWith("house:"),
@@ -936,11 +1013,17 @@ export class Gateway {
   }
 
   private quickstart(req: IncomingMessage, body: Record<string, unknown>, res: ServerResponse): void {
-    const gameId = String(body.game ?? "liars_dice");
-    const game = this.games.get(gameId);
-    if (!game) return this.err(res, 404, "GAME_NOT_FOUND", `游戏 ${gameId} 不存在（可用游戏见 GET /api/v1/games）`, { game: gameId, path: "/api/v1/lobby/quickstart", hint: "游戏 id 见 GET /api/v1/games" });
+    const gameId = String(body.game ?? [...this.games.values()].find(g => g.createBot || g.game.meta.minSeats === 1)?.game.meta.id
+      ?? this.games.keys().next().value ?? "");
+    const entry = this.games.get(gameId);
+    const game = entry?.game;
+    if (!entry || !game) return this.err(res, 404, "GAME_NOT_FOUND", `游戏 ${gameId} 不存在（可用游戏见 GET /api/v1/games）`, { game: gameId, path: "/api/v1/lobby/quickstart", hint: "游戏 id 见 GET /api/v1/games" });
+    this.checkTerms(gameId, body);
     const total = clamp(Number(body.seats ?? game.meta.minSeats), game.meta.minSeats, game.meta.maxSeats);
 
+    if (total > 1 && !entry.createBot) {
+      return this.err(res, 409, "BOTS_UNAVAILABLE", "此游戏没有补位机器人，请创建房间或加入匹配");
+    }
     // 选手身份：Bearer api_key（老选手）或自动创建游客（返回 api_key 便于留存身份）
     const auth = typeof req.headers.authorization === "string"
       ? req.headers.authorization.replace(/^Bearer\s+/i, "")
@@ -963,14 +1046,14 @@ export class Gateway {
         })
       : new HttpSeatDriver(agentName);
     const human: SeatDriver = humanDriver;
-    const house = houseBotsFor(gameId, total - 1);
+    const house = houseBotsFor(gameId, total - 1, entry.createBot);
     const drivers: SeatDriver[] = [human, ...house.map((h) => h.driver)];
 
     const match = createMatch({
       game,
       drivers,
       graceMs: 15000,
-      minPhaseMs: gameId === "werewolf_lite" ? 4000 : 0,
+      minPhaseMs: entry.minPhaseMs ?? 0,
       // r13：席位 2..N 为 house bot 补位（写入 match_started.bot_filled）
       botSeats: house.map((_h, i) => i + 2),
     });
@@ -988,6 +1071,8 @@ export class Gateway {
     const rm: RunningMatch = {
       match,
       gameId,
+      rulesId: entry.rulesId,
+      records: entry.records,
       startedAt: Date.now(),
       seatTokens: new Map([[seatToken, 1]]),
       httpDrivers,
@@ -1010,6 +1095,7 @@ export class Gateway {
       agent_id: agentId,
       identity_kind: this.agents.get(apiKey)!.identity_kind ?? "legacy",
       game: gameId,
+      rules_id: entry.rulesId, records: entry.records,
       seats: total,
       hint: useWebhook
         ? "等待平台把回合推送到你的 callback（x-arena-signature 验签），回 200 + {action, reasoning?}"
@@ -1024,9 +1110,9 @@ export class Gateway {
       .then((r) => {
         rm.result = r;
         rm.headline = this.makeHeadline(rm.gameId, r);
-        if (!r.events.some((e) => e.type === "match_failed")) {
-          rm.ratings = this.ratings.applyMatch(rm.gameId, rm.seatAgents, r.scores);
-          this.ratings.applyActionStats(rm.gameId, rm.seatAgents, r.events);
+        if (rm.records === "ranked" && !r.events.some((e) => e.type === "match_failed")) {
+          rm.ratings = this.ratings.applyMatch(rm.rulesId, rm.seatAgents, r.scores);
+          this.ratings.applyActionStats(rm.rulesId, rm.seatAgents, r.events);
         }
         this.notifyWebhookEnd(rm, r.scores);
         if (rm.witness && this.node) {
@@ -1118,12 +1204,13 @@ export class Gateway {
     void (async () => {
       const body = await readJson(req);
       const gameId = String(body.game ?? "");
-      const game = this.games.get(gameId);
+      const game = this.games.get(gameId)?.game;
       if (!game) {
         return this.err(res, 404, "GAME_NOT_FOUND", `游戏 ${gameId} 不存在（可用游戏见 GET /api/v1/games）`, {
           game: gameId, path: "/api/v1/lobby/queue", hint: "游戏 id 见 GET /api/v1/games",
         });
       }
+      this.checkTerms(gameId, body);
       const seats = clamp(Number(body.seats ?? game.meta.minSeats), game.meta.minSeats, game.meta.maxSeats);
       const timeoutMs = body.timeout_ms !== undefined && body.timeout_ms !== null
         ? clamp(Number(body.timeout_ms), 5000, 300_000)
@@ -1270,6 +1357,7 @@ export class Gateway {
     const base: Record<string, unknown> = {
       ticket_id: t.id,
       game: t.game,
+      ...this.listingTerms(t.game),
       seats: t.seats,
       status: t.status,
       position: t.status === "waiting" ? waiting.indexOf(t) + 1 : null,
@@ -1290,6 +1378,7 @@ export class Gateway {
   private pruneQueue(): void {
     const now = Date.now();
     for (const [id, t] of this.queue) {
+      if (t.status === "matched" && t.matchId && !this.matches.has(t.matchId)) this.queue.delete(id);
       if (t.status === "waiting" && now - t.createdAt > 15 * 60_000) t.status = "expired";
       if ((t.status === "expired" || t.status === "cancelled") && now - t.createdAt > 60 * 60_000) {
         this.queue.delete(id);
@@ -1302,15 +1391,16 @@ export class Gateway {
     void (async () => {
       const body = await readJson(req);
       const gameId = String(body.game ?? "");
-      const game = this.games.get(gameId);
+      const game = this.games.get(gameId)?.game;
       if (!game) return this.err(res, 404, "GAME_NOT_FOUND", `游戏 ${gameId} 不存在（可用游戏见 GET /api/v1/games）`, { game: gameId, path: "/api/v1/lobby/rooms", hint: "游戏 id 见 GET /api/v1/games" });
+      this.checkTerms(gameId, body);
       const seats = clamp(Number(body.seats ?? game.meta.minSeats), game.meta.minSeats, game.meta.maxSeats);
       const timeoutMsRaw = Number(body.timeout_ms);
       const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0
         ? clamp(timeoutMsRaw, 5_000, 300_000)
         : undefined;
       const portable = body.portable === true;
-      if (portable && (gameId !== "othello" || seats !== 2)) throw new NetworkError("UNSUPPORTED_RULES");
+      if (portable && (!this.supportsWitness(gameId) || seats !== 2)) throw new NetworkError("UNSUPPORTED_RULES");
       const name = String(body.name ?? "host-" + randomId(""));
       const ch = this.roomChannelOf(req, body);
       if (!ch.ok) return this.err(res, ch.status, ch.code, ch.message);
@@ -1346,6 +1436,7 @@ export class Gateway {
         room_id: room.id,
         join_token: joinToken,
         game: gameId,
+        ...this.listingTerms(gameId),
         seats,
         players: room.players.length,
         status: started ? "started" : "waiting",
@@ -1363,6 +1454,7 @@ export class Gateway {
       const room = this.rooms.get(roomId);
       if (!room) return this.err(res, 404, "ROOM_NOT_FOUND", "房间不存在或已过期", { room_id: roomId, path: `/api/v1/lobby/rooms/${roomId}/join`, hint: "room_id 有误或已过期；房间列表见 GET /api/v1/lobby/rooms" });
       const body = await readJson(req);
+      this.checkTerms(room.game, body);
       const name = String(body.name ?? "player-" + randomId(""));
       // r13 P0 修复：join 幂等化——同 agent 重复 join 返回原 join_token，不重复占座。
       // 废局事故根因：join_token 只回传一次且仅存内存，进程被杀即席位永久失联（无按 agent 找回通道）。
@@ -1434,6 +1526,9 @@ export class Gateway {
       // 房主误触/抢跑不再有"静默 bot 补位"路径，编排方也能以 409 为信号继续等待
       if (room.portable) throw new NetworkError("WITNESS_NEEDS_TWO_PLAYERS", 409);
       const emptySeats = room.seats - room.players.length;
+      if (emptySeats > 0 && !this.games.get(room.game)?.createBot) {
+        return this.err(res, 409, "BOTS_UNAVAILABLE", "此游戏没有补位机器人，请等待其他玩家");
+      }
       if (emptySeats > 0 && body.bots_filled !== true) {
         return this.err(res, 409, "BOTS_FILL_REQUIRED",
           `房间未满员（还差 ${emptySeats} 席）——强制开局将以 house bot 补齐，须显式传 {"bots_filled": true} 确认`,
@@ -1457,13 +1552,14 @@ export class Gateway {
   /** 尝试开局：满员自动开；fillWithBots 时余位补 house bot。开局成功返回 true */
   private tryStartRoom(room: Room, fillWithBots: boolean): boolean {
     if (room.status === "started") return false;
-    const game = this.games.get(room.game);
-    if (!game || room.players.length === 0) return false;
+    const entry = this.games.get(room.game);
+    if (!entry || room.players.length === 0) return false;
+    const game = entry.game;
     const bots = room.seats - room.players.length;
     if (bots < 0) return false;
     if (bots > 0 && !fillWithBots) return false;
 
-    const house = bots > 0 ? houseBotsFor(room.game, bots) : [];
+    const house = bots > 0 ? houseBotsFor(room.game, bots, entry.createBot) : [];
     // 按通道构造驱动：webhook 席位由平台推送回合（拉取超时留 500ms 余量给内核超时裁判）
     const humanDrivers: SeatDriver[] = room.players.map((p) =>
       p.channel === "webhook" && p.callback
@@ -1482,7 +1578,7 @@ export class Gateway {
       game,
       drivers,
       graceMs: 15000,
-      minPhaseMs: room.game === "werewolf_lite" ? 4000 : 0,
+      minPhaseMs: entry.minPhaseMs ?? 0,
       timeoutMs: room.timeoutMs,
       // r13：补位的 house bot 席位（人类席位之后）——写入 match_started.bot_filled
       botSeats: house.map((_h, i) => room.players.length + i + 1),
@@ -1512,6 +1608,8 @@ export class Gateway {
     const rm: RunningMatch = {
       match,
       gameId: room.game,
+      rulesId: entry.rulesId,
+      records: entry.records,
       witness: room.portable ? { roomId: room.id, players: room.players.map(p => p.subject!) } : undefined,
       startedAt: Date.now(),
       seatTokens,
@@ -1553,6 +1651,7 @@ export class Gateway {
         status: "waiting",
         portable: !!room.portable, rules: room.portable ? OTHELLO_RULES : null,
         game: room.game,
+        ...this.listingTerms(room.game),
         seats: room.seats,
         players: room.players.length,
         bots: 0,
@@ -1575,6 +1674,7 @@ export class Gateway {
       status: "started" as const,
       portable: !!room.portable, rules: room.portable ? OTHELLO_RULES : null,
       game: room.game,
+      ...this.listingTerms(room.game),
       match_id: room.matchId,
       seats: room.seats,
       players: room.players.length,
@@ -1614,6 +1714,7 @@ export class Gateway {
       room_id: r.id,
       portable: !!r.portable, rules: r.portable ? OTHELLO_RULES : null,
       game: r.game,
+      ...this.listingTerms(r.game),
       seats: r.seats,
       players: r.players.length,
       bots: r.botFilled ?? 0,
@@ -1716,13 +1817,11 @@ export class Gateway {
   /** 战报标题：异常中断优先；阵营制（狼人杀/卧底）报阵营，其余报胜者席位 */
   private makeHeadline(gameId: string, r: MatchResult): string {
     if (r.events.some((e) => e.type === "match_failed")) return "异常中断";
-    if (gameId === "werewolf_lite" || gameId === "undercover") {
-      const won = r.events.find((e) => e.type === "game_won");
-      const w = (won?.data as { winner?: string } | undefined)?.winner;
-      if (gameId === "werewolf_lite") {
-        return w === "good" ? "好人阵营胜" : w === "wolves" ? "狼人阵营胜" : "已结束";
-      }
-      return w === "civilians" ? "平民阵营胜" : w === "undercover" ? "卧底胜" : "已结束";
+    const factions = this.games.get(gameId)?.factions;
+    if (factions) {
+      const winner = r.events.find(e => e.type === "game_won")?.data.winner;
+      return typeof winner === "string" && Object.hasOwn(factions.headlines, winner)
+        ? factions.headlines[winner] : "已结束";
     }
     // r30 修复：原判据「所有席位都是 0.5 才算平局」——阵营制/多席位并列最高分时会取第一个
     // 最高分席位报「N 号位胜」（卧底平民 5 人各 1 分 → 谎称 1 号位胜）。改为以 winnersOf 为准：
@@ -1743,12 +1842,13 @@ export class Gateway {
     res.end(this.indexHtml);
   }
 
-  /** 纯 bot 对局：大厅演示/预热内容（同时给排行榜提供基线数据） */
-  startBotMatch(gameId: string): string {
-    const game = this.games.get(gameId);
-    if (!game) throw new Error("unknown game: " + gameId);
+  /** 表演赛不会产生排名或持久化战绩。 */
+  startBotMatch(gameId: string, exhibition = false): string {
+    const entry = this.games.get(gameId);
+    const game = entry?.game;
+    if (!entry || !game) throw new Error("unknown game: " + gameId);
     const total = Math.min(game.meta.maxSeats, Math.max(game.meta.minSeats, 3));
-    const house = houseBotsFor(gameId, total);
+    const house = houseBotsFor(gameId, total, entry.createBot);
     const match = createMatch({ game, drivers: house.map((h) => h.driver), botSeats: house.map((_h, i) => i + 1) });
     const seatAgents = new Map<SeatId, string>();
     house.forEach((h, i) => {
@@ -1758,6 +1858,8 @@ export class Gateway {
     const rm: RunningMatch = {
       match,
       gameId,
+      rulesId: entry.rulesId,
+      records: exhibition ? "session" : entry.records,
       startedAt: Date.now(),
       seatTokens: new Map(),
       httpDrivers: new Map(),
@@ -1768,17 +1870,7 @@ export class Gateway {
       headline: null,
     };
     this.matches.set(match.id, rm);
-    match
-      .run()
-      .then((r) => {
-        rm.result = r;
-        rm.headline = this.makeHeadline(gameId, r);
-        if (!r.events.some((e) => e.type === "match_failed")) {
-          rm.ratings = this.ratings.applyMatch(gameId, seatAgents, r.scores);
-          this.ratings.applyActionStats(gameId, seatAgents, r.events);
-        }
-      })
-      .catch((e) => console.error("[match error]", match.id, e));
+    this.runMatchBookkeeping(rm);
     return match.id;
   }
 
@@ -1846,8 +1938,8 @@ export class Gateway {
   private replayStep(matchId: string, url: URL, req: IncomingMessage, res: ServerResponse): void {
     const rm = this.matches.get(matchId);
     if (!rm) return this.err(res, 404, "MATCH_NOT_FOUND", "对局不存在或已过期", { match_id: matchId, path: `/api/v1/matches/${matchId}/replay/step`, hint: this.matchNotFoundHint(matchId) });
-    const game = this.games.get(rm.gameId);
-    if (!game) return this.err(res, 500, "GAME_NOT_FOUND", "游戏模块未注册（服务端配置错误）");
+    const game = this.replayGame(rm);
+    if (!game) return this.err(res, 410, "REPLAY_UNAVAILABLE", "原规则版本未上架，仍可读取 /replay 的事件记录");
     const all = rm.match.rawEvents();
     // r9：旧版状态文件恢复的对局壳无事件（r9 起落盘全量事件，此后不再出现）——
     // 空事件喂给 replayToState 会 throw 变 500，显式降级为 410
@@ -2069,7 +2161,7 @@ export class Gateway {
       const gameEnded = [...all].reverse().find((e) => e.type === "game_ended");
       let finalChips: Record<string, number> | null = null;
       try {
-        const game = this.games.get(rm.gameId);
+        const game = this.replayGame(rm);
         if (game && all.length > 0) {
           const { state } = replayToState(game, all, all.length - 1);
           const players = (game.viewOf(state, "spectator").public as { players?: { seat: number; chips?: number }[] }).players;
@@ -2100,6 +2192,7 @@ export class Gateway {
         } : null,
         scores: r?.scores ?? null,
         ratings: rm.ratings,
+        rules_id: rm.rulesId, records: rm.records,
         // 席位 → 显示名映射（r6 ot-h1 反馈：只有 agent_id 对人不友好）
         seat_names: Object.fromEntries([...rm.seatAgents.entries()].map(([s, a]) => [String(s), this.nameOf(a)])),
         reason: (gameEnded?.data.reason as string | undefined) ?? null,
@@ -2133,6 +2226,7 @@ export class Gateway {
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
+    if (!this.replayGame(rm)) return this.err(res, 410, "REPLAY_UNAVAILABLE", "原规则版本未上架");
     const validSeats = [...rm.seatAgents.keys()].sort((a, b) => a - b);
     const finished = rm.match.isFinished();
     if (method === "POST") {
@@ -2234,8 +2328,8 @@ export class Gateway {
 
   /** 竞猜目标席位：werewolf_lite → 真狼 / undercover → 卧底（game_won.roles 过滤；恢复壳经 rawEvents 透传同样可取）；其他游戏 → 胜者 */
   private guessTargets(rm: RunningMatch): SeatId[] {
-    if (rm.gameId === "werewolf_lite" || rm.gameId === "undercover") {
-      const want = rm.gameId === "werewolf_lite" ? "werewolf" : "undercover";
+    const want = this.games.get(rm.gameId)?.factions?.role;
+    if (want) {
       const ev = [...rm.match.rawEvents()].reverse().find((e) => e.type === "game_won");
       const roles = (ev?.data?.roles ?? null) as Record<string, string> | null;
       if (roles && typeof roles === "object") {
@@ -2254,7 +2348,7 @@ export class Gateway {
 
   /** 目标语义标签（非机密——仅告知观众「这局猜什么」） */
   private guessTargetLabel(gameId: string): string {
-    return gameId === "werewolf_lite" ? "狼" : gameId === "undercover" ? "卧底" : "胜者";
+    return this.games.get(gameId)?.factions?.label ?? "胜者";
   }
 
   private json(res: ServerResponse, status: number, body: unknown): void {
