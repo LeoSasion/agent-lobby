@@ -30,6 +30,7 @@
     "report:balance": "node --experimental-strip-types src/balance-report.ts",
     "typecheck": "tsc --noEmit",
     "create:game": "node --experimental-strip-types src/plugins/create.mjs",
+    "pack:game": "node --experimental-strip-types src/plugins/pack.mjs",
     "verify:game": "node --experimental-strip-types src/plugins/verify.mjs",
     "check:games": "node --experimental-strip-types src/plugins/check.mjs",
     "test:plugins": "node --experimental-strip-types --test --test-concurrency=1 src/plugins/*.test.mjs",

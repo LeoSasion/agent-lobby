@@ -73,13 +73,17 @@ export async function loadCatalog(filename?: string): Promise<ListedGame[]> {
 }
 
 /** Check the manifest structure, but only execute the requested developer package. */
-export async function loadCatalogEntry(filename: string, id: string): Promise<ListedGame | undefined> {
+export async function loadCatalogEntry(
+  filename: string, id: string, capture?: (bytes: Buffer) => void,
+): Promise<ListedGame | undefined> {
   checkId(id);
-  const [selected] = await readCatalog(filename, id);
+  const [selected] = await readCatalog(filename, id, capture);
   return selected;
 }
 
-async function readCatalog(filename?: string, selected?: string): Promise<ListedGame[]> {
+async function readCatalog(
+  filename?: string, selected?: string, capture?: (bytes: Buffer) => void,
+): Promise<ListedGame[]> {
   const legacy = filename === undefined;
   const root = legacy ? "" : await realpath(dirname(resolve(filename)));
   const config: unknown = legacy
@@ -111,6 +115,8 @@ async function readCatalog(filename?: string, selected?: string): Promise<Listed
       validatePlugin(plugin, id);
       check(plugin.version === pin, id + " version mismatch");
       rulesId = id + "@" + pin + ":" + digest;
+      // Offline delivery uses exactly the inspected bytes, including a BOM or CRLF.
+      if (id === selected) capture?.(bytes);
     }
     check(!warmup || plugin.createBot, id + " warmup needs createBot");
     games.push({ ...plugin, source: file === undefined ? "builtin" : "installed", rulesId, records, warmup, display });
