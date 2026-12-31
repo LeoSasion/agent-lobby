@@ -12,6 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Gateway } from "../gateway/http.ts";
 import { loadCatalog } from "./catalog.ts";
+import { BusyError } from "./process.ts";
 
 const race = await readFile(new URL("../../examples/star-race.mjs", import.meta.url), "utf8");
 const secret = "private-launch-details-93";
@@ -72,7 +73,7 @@ async function planet(t, packages) {
     } while (Date.now() < deadline);
     assert.fail(game + " never settled");
   }
-  return { api, runBots, gw };
+  return { api, runBots, gw, url, dir };
 }
 
 async function verifyFailure(api, game, { path, replay }) {
@@ -190,6 +191,80 @@ test("losing the child process closes only its match and frees the worker", asyn
   const { leaderboard } = await api("/leaderboard/star_race");
   assert.equal(leaderboard.length, 2);
   assert.ok(leaderboard.every(row => row.games === 1));
+});
+
+test("gateway lifecycle: a busy optional view cannot reverse an accepted or replayed action", async t => {
+  const { api, gw } = await planet(t, { star_race: race });
+  const player = await api("/lobby/quickstart", { body: { game: "star_race" } });
+  const path = "/matches/" + player.match_id;
+  const { match } = gw.matches.get(player.match_id);
+  const token = player.seat_token;
+  const body = { action: { type: "drift" }, nonce: "one", reasoning: "x".repeat(501) };
+  const act = (status = 200) => api(path + "/actions", { token, body, status });
+  const read = match.readView.bind(match);
+  let busy = true;
+  match.readView = async viewer => {
+    if (busy) throw new BusyError();
+    busy = true;
+    return read(viewer);
+  };
+  // Only the pre-submit probe needs to succeed. Both optional reads stay busy.
+  assert.equal((await act(503)).code, "GAME_BUSY");
+  busy = false;
+  assert.deepEqual(await act(), { ok: true, applied: true, reasoning_truncated: true });
+  assert.deepEqual(await act(), {
+    ok: true, code: "REPLAYED", replayed: true, applied: false, reasoning_truncated: true,
+  });
+  match.readView = read;
+  const retry = await act();
+  assert.equal(retry.view.you.seat, player.seat_id);
+  assert.deepEqual(retry.view.history, []);
+  assert.equal(retry.view.history_truncated, true);
+  const { events } = await api(path + "/events", { token });
+  assert.equal(events.filter(e => e.type === "acted" && e.data.seat === player.seat_id).length, 1);
+});
+
+test("gateway lifecycle: close waits for its own workers while another gateway stays live", async t => {
+  const { api, gw, dir } = await planet(t, { star_race: race });
+  const player = await api("/lobby/quickstart", { body: { game: "star_race" } });
+  const path = "/matches/" + player.match_id + "/view";
+  const view = () => api(path, { token: player.seat_token });
+  assert.equal((await view()).you.active, true);
+  const peer = new Gateway(join(dir, "peer.json"), { catalog: [...gw.games.values()] });
+  t.after(() => peer.close());
+  await peer.ready;
+  const owned = [peer.startBotMatch("star_race"), peer.startBotMatch("star_race")];
+  const closing = peer.close();
+  assert.throws(() => peer.startBotMatch("star_race"), BusyError);
+  await Promise.all([closing, peer.close()]);
+  for (const id of owned) {
+    assert.equal(peer.matches.get(id).match.currentResult()?.events.at(-1).type, "match_failed");
+  }
+  assert.equal((await view()).you.active, true);
+});
+
+test("gateway lifecycle: a disconnected replay releases its child before producing a frame", async t => {
+  const { api, url, runBots } = await planet(t, { star_race: race });
+  const { path } = await runBots("star_race");
+  const step = path + "/replay/step";
+  const controller = new AbortController();
+  let exited;
+  let replied = false;
+  const observe = ({ process: child }) => {
+    child.on("message", message => { if (message.kind === "replayed") replied = true; });
+    exited = once(child, "exit", { signal: AbortSignal.timeout(10_000) });
+    setImmediate(() => controller.abort());
+  };
+  subscribe("child_process", observe);
+  try {
+    await assert.rejects(fetch(url + "/api/v1" + step, { signal: controller.signal }), { name: "AbortError" });
+    assert.ok(exited);
+    await exited;
+    assert.equal(replied, false);
+  } finally {
+    unsubscribe("child_process", observe);
+  }
+  assert.equal((await api(step)).view.public.position, 11);
 });
 
 test("HTTP turns, retries and replay preserve seat identity across the process boundary", async t => {

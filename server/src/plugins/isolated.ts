@@ -62,12 +62,19 @@ export async function runTrial(game: GameModule<unknown>, trial: TrialOptions): 
   return output.report;
 }
 
-export async function replayFrame(game: GameModule<unknown>, frame: Frame): Promise<AgentView> {
+export async function replayFrame(game: GameModule<unknown>, frame: Frame, signal?: AbortSignal): Promise<AgentView> {
+  signal?.throwIfAborted();
   const pkg = packages.get(game);
   if (!pkg) return buildFrame(game, frame);
-  const output = await startJob({ ...pkg, kind: "replay", frame }).promise;
-  if (output.kind !== "replayed") unavailable();
-  return output.view;
+  const job = startJob({ ...pkg, kind: "replay", frame });
+  signal?.addEventListener("abort", job.stop, { once: true });
+  try {
+    const output = await job.promise;
+    if (output.kind !== "replayed") unavailable();
+    return output.view;
+  } finally {
+    signal?.removeEventListener("abort", job.stop);
+  }
 }
 
 /** Mirror only trusted arena events. Host tokens, webhooks and persistence stay in the gateway. */
@@ -189,5 +196,11 @@ export class IsolatedMatch extends Match {
     return { ...view, history: history.slice(-50), history_truncated: history.length > 50 };
   }
 
-  stop(): void { this.worker?.stop(); }
+  async stop(): Promise<void> {
+    const worker = this.worker;
+    if (!worker) return;
+    worker.stop();
+    // run() handles failure. The slot is released only when the child actually exits.
+    await worker.promise.catch(() => {});
+  }
 }

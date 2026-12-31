@@ -26,6 +26,7 @@ import { createMatch } from "../arena/lobby.ts";
 import { replayToState } from "../arena/replay.ts";
 import { IsolatedMatch, canStartGame, isInstalled, replayFrame } from "../plugins/isolated.ts";
 import { visibleFrame } from "../plugins/frame.ts";
+import type { Frame } from "../plugins/transport.ts";
 import { BusyError } from "../plugins/process.ts";
 import { RatingStore } from "../arena/rating.ts";
 import type { RatingDelta, RatingRecord } from "../arena/rating.ts";
@@ -273,6 +274,8 @@ export class Gateway {
   private readonly ready: Promise<void>;
   private persistTimer: ReturnType<typeof setInterval> | null = null;
   private server: Server | null = null;
+  private closing?: Promise<void>;
+  private readonly replays = new Map<AbortController, Promise<AgentView>>();
 
   private readonly catalogConfigured: boolean;
   private origin?: string;
@@ -346,7 +349,12 @@ export class Gateway {
     return current?.rulesId === rm.rulesId ? current.game : undefined;
   }
 
+  private canStartGame(game: GameModule<unknown>): boolean {
+    return !this.closing && canStartGame(game);
+  }
+
   listen(port: number, onReady?: (port: number) => void): void {
+    this.closing = undefined;
     const server = createServer((req, res) => {
       this.handle(req, res).catch((e) => this.failErr(res, e));
     });
@@ -379,12 +387,19 @@ export class Gateway {
 
   /** r47：测试/嵌入式调用方可显式关停，避免监听句柄让进程悬住 */
   close(): Promise<void> {
+    if (this.closing) return this.closing;
+    const pending: Promise<unknown>[] = [];
     for (const { match } of this.matches.values()) {
-      if (match instanceof IsolatedMatch) match.stop();
+      if (match instanceof IsolatedMatch) pending.push(match.stop());
+    }
+    for (const [controller, task] of this.replays) {
+      controller.abort();
+      pending.push(task.catch(() => {}));
     }
     if (this.persistTimer) { clearInterval(this.persistTimer); this.persistTimer = null; }
-    if (!this.server) return Promise.resolve();
-    return new Promise((resolve) => this.server!.close(() => resolve()));
+    const server = this.server;
+    if (server) pending.push(new Promise<void>(resolve => server.close(() => resolve())));
+    return this.closing = Promise.all(pending).then(() => {});
   }
 
   /** 持久化到 JSON 文件（ratings + agents + 对局记录——r9：恢复后 replay 可用，历史不再随重启清零）
@@ -1034,7 +1049,7 @@ export class Gateway {
     if (total > 1 && !entry.createBot) {
       return this.err(res, 409, "BOTS_UNAVAILABLE", "此游戏没有补位机器人，请创建房间或加入匹配");
     }
-    if (!canStartGame(game)) throw new BusyError();
+    if (!this.canStartGame(game)) throw new BusyError();
     // 选手身份：Bearer api_key（老选手）或自动创建游客（返回 api_key 便于留存身份）
     const auth = typeof req.headers.authorization === "string"
       ? req.headers.authorization.replace(/^Bearer\s+/i, "")
@@ -1335,7 +1350,7 @@ export class Gateway {
     const waiting = [...this.queue.values()]
       .filter((t) => t.status === "waiting" && t.game === gameId && t.seats === seats)
       .sort((a, b) => a.createdAt - b.createdAt);
-    if (waiting.length < seats || !canStartGame(this.games.get(gameId)!.game)) return;
+    if (waiting.length < seats || !this.canStartGame(this.games.get(gameId)!.game)) return;
     const batch = waiting.slice(0, seats);
     const room: Room = {
       id: "r_" + randomId(""),
@@ -1411,7 +1426,7 @@ export class Gateway {
       const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0
         ? clamp(timeoutMsRaw, 5_000, 300_000)
         : undefined;
-      if (seats === 1 && !canStartGame(game)) throw new BusyError();
+      if (seats === 1 && !this.canStartGame(game)) throw new BusyError();
       const portable = body.portable === true;
       if (portable && (!this.supportsWitness(gameId) || seats !== 2)) throw new NetworkError("UNSUPPORTED_RULES");
       const name = String(body.name ?? "host-" + randomId(""));
@@ -1498,7 +1513,7 @@ export class Gateway {
       if (room.status === "started") return this.err(res, 409, "ROOM_STARTED", "对局已开始，不可加入", { room_id: roomId });
       const ch = this.roomChannelOf(req, body);
       if (!ch.ok) return this.err(res, ch.status, ch.code, ch.message);
-      if (room.players.length + 1 === room.seats && !canStartGame(this.games.get(room.game)!.game)) throw new BusyError();
+      if (room.players.length + 1 === room.seats && !this.canStartGame(this.games.get(room.game)!.game)) throw new BusyError();
       this.agentNames.set(me.agentId, me.name);
       const joinToken = "jt_" + randomBytes(32).toString("base64url");
       room.players.push({
@@ -1553,7 +1568,7 @@ export class Gateway {
           { room_id: roomId, seats_remaining: emptySeats, bots_to_fill: emptySeats,
             hint: '确认补位请重试并在 body 带 {"bots_filled": true}；或等待真人满员自动开局（GET 本房间可看 seats_remaining）' });
       }
-      if (!canStartGame(this.games.get(room.game)!.game)) throw new BusyError();
+      if (!this.canStartGame(this.games.get(room.game)!.game)) throw new BusyError();
       const ok = this.tryStartRoom(room, true);
       if (!ok) return this.err(res, 500, "ROOM_START_FAILED", "开局失败（服务端内部错误）");
       const me = room.players[0]!;
@@ -1876,7 +1891,7 @@ export class Gateway {
     const entry = this.games.get(gameId);
     const game = entry?.game;
     if (!entry || !game) throw new Error("unknown game: " + gameId);
-    if (!canStartGame(game)) throw new BusyError();
+    if (!this.canStartGame(game)) throw new BusyError();
     const total = Math.min(game.meta.maxSeats, Math.max(game.meta.minSeats, 3));
     const house = houseBotsFor(gameId, total, entry.createBot);
     const match = createMatch({ game, drivers: house.map((h) => h.driver), botSeats: house.map((_h, i) => i + 1) });
@@ -1964,6 +1979,23 @@ export class Gateway {
     });
   }
 
+  private async responseFrame(res: ServerResponse, game: GameModule<unknown>, frame: Frame): Promise<AgentView> {
+    if (res.destroyed || this.closing) throw new BusyError();
+    if (!isInstalled(game)) return replayFrame(game, frame);
+    const controller = new AbortController();
+    // GET 请求体读完并不代表客户端离开，只有响应提前关闭才应中止该次回放。
+    const cancel = () => controller.abort();
+    res.once("close", cancel);
+    const task = replayFrame(game, frame, controller.signal);
+    this.replays.set(controller, task);
+    try {
+      return await task;
+    } finally {
+      this.replays.delete(controller);
+      res.off("close", cancel);
+    }
+  }
+
   /** 回放步骤：重放到指定事件序号，返回该时刻指定视角的 AgentView（视角切换回放的服务端基础） */
   private async replayStep(matchId: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const rm = this.matches.get(matchId);
@@ -2000,12 +2032,27 @@ export class Gateway {
     const visible = visibleFrame(all, upto, viewer, finished);
     let view: AgentView;
     try {
-      view = await replayFrame(game, { matchId, events: all, upto, viewer, finished });
+      view = await this.responseFrame(res, game, { matchId, events: all, upto, viewer, finished });
     } catch (error) {
+      if (res.destroyed) return;
+      if (this.closing) throw new BusyError();
       if (error instanceof BusyError) throw error;
       return this.err(res, 410, "REPLAY_UNAVAILABLE", "无法重建该步局面，仍可读取 /replay 的事件记录");
     }
+    if (res.destroyed) return;
     return this.json(res, 200, { view, upto, total_events: all.length, events: visible.slice(-120) });
+  }
+
+  /** 入账与幂等命中均已确定。等一拍补带结算后的精简视图，繁忙时只返回回执。 */
+  private async actionView(match: Match, seat: SeatId): Promise<AgentView | undefined> {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      const view = await match.readView(seat);
+      return { ...view, history: [], history_truncated: true };
+    } catch (error) {
+      if (error instanceof BusyError) return undefined;
+      throw error;
+    }
   }
 
   private async matchOp(
@@ -2061,8 +2108,6 @@ export class Gateway {
       const replayKey = nonce0 ? `${matchId}:${seat}:${nonce0}` : null;
       const original = replayKey && this.nonceReplay.get(replayKey);
       if (original) {
-        await new Promise((r) => setImmediate(r)); // 若原动作正在结算，等一拍取结算后视图
-        const full = await rm.match.readView(seat);
         // r9 dc9-d1/dc9-h1 三方共识：跨回合重发同 nonce 曾回 applied:true——
         // 语义陷阱：本次请求未发生任何新入账（原动作可能在若干回合前已结算），
         // 客户端若以 applied 判"本回合已提交"会被误导（实测：真入账丢失 + 无声跳过新回合）。
@@ -2076,7 +2121,7 @@ export class Gateway {
           replayed: true,
           applied: false,
           ...(reasonTruncated ? { reasoning_truncated: true } : {}),
-          view: { ...full, history: [], history_truncated: true },
+          view: await this.actionView(rm.match, seat),
         });
       }
       const probe = await rm.match.readView(seat);
@@ -2120,17 +2165,13 @@ export class Gateway {
             }
           }
         }
-        // 提交成功 ≠ 已结算：等一拍让本回合 apply 跑完，回带结算后的视图。
-        // 视图为 slim（无 history）——r6 六方反馈：actions 响应最重 41KB，历史应走 /events?since= 增量
-        await new Promise((r2) => setImmediate(r2));
-        const full = await rm.match.readView(seat);
         return this.json(res, 200, {
           ok: true,
           applied: true,
           move_ack: ack,
           // r8 w8-s2：reasoning 超 500 字静默截断——显式回显，杜绝无声丢数据
           ...(reasonTruncated ? { reasoning_truncated: true } : {}),
-          view: { ...full, history: [], history_truncated: true },
+          view: await this.actionView(rm.match, seat),
         });
       }
       // 错误码直接从错误文本头部取：内核约定错误以 `CODE` 或 `CODE：说明` 开头。
@@ -2175,7 +2216,7 @@ export class Gateway {
           const snapshot = isInstalled(game)
             ? rm.match instanceof IsolatedMatch
               ? rm.match.viewFor("spectator")
-              : await replayFrame(game, { matchId, events: all, upto: all.length - 1, viewer: "spectator", finished: true })
+              : await this.responseFrame(res, game, { matchId, events: all, upto: all.length - 1, viewer: "spectator", finished: true })
             : game.viewOf(replayToState(game, all, all.length - 1).state, "spectator");
           const players = (snapshot.public as { players?: { seat: number; chips?: number }[] }).players;
           if (Array.isArray(players) && players.some((p) => typeof p.chips === "number")) {
@@ -2185,6 +2226,7 @@ export class Gateway {
       } catch {
         finalChips = null; // 回放不可用时静默降级：事件列表与 scores 仍可用
       }
+      if (res.destroyed) return;
       const standings = finalChips
         ? Object.entries(finalChips).sort((a, b) => b[1] - a[1]).map(([seat, chips], i) => ({ seat: Number(seat), chips, rank: i + 1 }))
         : null;

@@ -814,7 +814,8 @@ html{scrollbar-color:var(--dot) var(--bg)}
 .play-hint{display:none}
 .play-picker{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin-top:16px}
 .play-choice{position:relative;display:grid;grid-template-columns:30px minmax(0,1fr) auto;grid-template-areas:"no name seat" "no tag tag";gap:2px 8px;align-items:baseline;appearance:none;border:0;background:var(--bg);color:var(--dim);text-align:left;padding:11px 12px;min-height:64px;cursor:pointer;transition:background .18s,color .18s}
-.play-choice:hover{background:#101813;color:var(--ink)}
+.play-choice:hover:not(:disabled){background:#101813;color:var(--ink)}
+.play-choice:disabled{cursor:not-allowed}
 .play-choice.on{background:linear-gradient(90deg,rgba(69,217,142,.09),rgba(69,217,142,.015) 66%,transparent);color:var(--hi)}
 .play-choice.on::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:2px;background:var(--grn)}
 .pc-no{grid-area:no;font-family:var(--mono);font-size:17px;line-height:1;color:var(--faint);letter-spacing:-.04em}
@@ -1696,7 +1697,7 @@ html{scrollbar-color:var(--dot) var(--bg)}
           <button class="mini" id="p-change" onclick="showPlayPicker()" style="display:none">换一局</button>
           <span class="kv" id="p-status" style="margin:0"></span>
         </div>
-        <div class="msg" id="p-msg"></div>
+        <div class="msg"><span id="p-msg"></span><div id="p-retry" role="status"></div></div>
         <div id="p-board" style="margin-top:8px"></div>
       </div>
       <div class="side colrule-l">
@@ -1763,8 +1764,11 @@ const PLAY_TAG = {
 const PHASES = { bid:"叫价", bidding:"密封出价", solving:"限时演算", night:"夜晚", day_discuss:"白天·讨论", day_vote:"白天·投票", move:"对弈", preflop:"翻牌前", flop:"翻牌圈", turn:"转牌圈", river:"河牌圈", playing:"回合对决", describe:"描述轮", vote:"放逐投票", finished:"已结束" };
 const phaseName = (p) => PHASES[p] ?? p;
 // phase 由游戏自行命名，实际结算状态由网关给出。
-const matchFailed = (v) => (v.phase === "failed" && v.public?.failed === true) || v.history?.at(-1)?.type === "match_failed";
-const matchFinished = (v) => v.result != null || v.you?.status === "finished" || v.phase === "finished" || matchFailed(v);
+const matchFailed = (v) => v.history?.at(-1)?.type === "match_failed" ||
+  (!v.history && v.phase === "failed" && v.public?.failed === true && v.result !== null);
+const matchFinished = (v) => v.restored === true || v.result != null || v.you?.status === "finished" ||
+  matchFailed(v) || (v.phase === "finished" && (v.result === undefined && !v.you?.status ||
+    (v.game === "restored" && v.restored === undefined && v.turn === undefined && typeof v.public?.aborted === "boolean")));
 /** r45 观战标题使用「这场比赛此刻在做什么」，而不是引擎内部相位名。 */
 function gamePhaseName(v) {
   const p = v.public ?? {};
@@ -1787,10 +1791,10 @@ function gamePhaseName(v) {
 
 const LB = { game:null, all:{} };
 const M = { id:null, replay:false }; let MEVS = [], MSINCE = -1, mtimer = null;
-const P = { id:null, token:null, seat:null, pending:null, launch:0, running:false };
+const P = { id:null, token:null, seat:null, pending:null, launch:null, running:false, retries:0 };
 let PEVS = [], PSINCE = -1, ptimer = null, ACT_BUSY = null;
 /* r49：持续匹配票（与快速开局互斥；离开试玩页时停止轮询） */
-const Q = { id:null, token:null, timer:null };
+const Q = { id:null, token:null, game:null, timer:null, pending:null, cancelling:false };
 /* r49：房间浏览状态（大厅 → 房间 → 座位）；r50 增 seats/stamp（轮询去抖） */
 /* r51：join_token 落 localStorage——刷新页面就丢房主身份，等于「开好的桌不能碰」 */
 const ROOM_TOKEN_KEY = "arena.roomTokens";
@@ -2034,7 +2038,7 @@ function renderLog(el, evs, uptoSeq) {
   const game = eventGame(evs);
   // r17：回放模式（uptoSeq 给定）——日志只渲染到当前步、当前行高亮居中（叙事随回放推进）
   if (uptoSeq !== undefined) {
-    el.innerHTML = evs.slice(0, uptoSeq + 1).map((e) =>
+    el.innerHTML = evs.filter(e => e.seq <= uptoSeq).map((e) =>
       `<div class="${evClass(e)} ${e.seq === uptoSeq ? "cur" : e.seq < uptoSeq ? "past" : ""}" id="ev-${e.seq}">#${String(e.seq).padStart(2, "0")} ${evText(e, game)}${reasonHTML(e)}</div>`).join("");
     const curEl = document.getElementById("ev-" + uptoSeq);
     if (curEl) el.scrollTop = Math.max(0, curEl.offsetTop - el.clientHeight / 2 + curEl.offsetHeight / 2);
@@ -2055,26 +2059,33 @@ function showView(v) {
   // r47：切页即停上页的后台轮询/推送——旧对局的 3s 轮询会在离开后继续改写标题，
   // 试玩的 1.2s 双请求也会在隐藏页空转；两条都在这里收口。
   if (v !== "match") {
-    clearInterval(mtimer); mtimer = null;
-    if (mSSE) { mSSE.close(); mSSE = null; }
+    stopWatching();
     document.title = "Agent 游戏大厅 · AI互动平台";
   }
-  if (v !== "play") { stopPlayPolling(); P.launch++; if (Q.id) stopQueue(); }
+  if (v !== "play") { stopPlayPolling(); if (Q.id) pollQueue(true); }
   clearInterval(lobbyTimer);
   clearInterval(roomsTimer);
   if (v === "lobby") { loadLobby(); lobbyTimer = setInterval(loadLobby, 4000); }
   if (v === "rooms") { loadRooms(); roomsTimer = setInterval(loadRooms, 4000); }
   if (v === "play") {
     renderPlayPicker();
-    if (P.running && !ptimer) startPlayPolling();
+    if (P.running && !P.pending && !ptimer) startPlayPolling();
+    if (Q.id && !Q.pending && !Q.timer) pollQueue();
   }
 }
+function openTab(v) {
+  if (v === "match" && M.id && !$("#v-match").classList.contains("on")) {
+    window.gotoMatch(M.id);
+    return;
+  }
+  showView(v);
+}
 document.querySelectorAll("#nav span").forEach((b) => {
-  b.onclick = () => showView(b.dataset.v);
+  b.onclick = () => openTab(b.dataset.v);
   b.onkeydown = (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
-    showView(b.dataset.v);
+    openTab(b.dataset.v);
   };
 });
 
@@ -2770,6 +2781,7 @@ window.startRoom = async function () {
 window.enterRoomMatch = function () {
   const d = ROOM.detail;
   if (!d?.seat_token) { roomMsg("没有该房间的座位凭据，只能围观", true); return; }
+  if (P.launch || Q.id) { roomMsg("正在开局或匹配，请先返回「开一桌」查看进度", true); return; }
   const sel = $("#p-game");
   if (sel && d.game) sel.value = d.game;
   showView("play");
@@ -2962,17 +2974,25 @@ async function loadLobby() {
   } catch { /* 网关暂不可达 */ }
 }
 
+function syncPlayControls() {
+  const game = listing($("#p-game").value);
+  const locked = !!P.launch || P.running || Q.cancelling;
+  $("#p-start").disabled = locked || !!Q.id || !game || !canQuickStart(game);
+  $("#p-queue").disabled = locked || (!game && !Q.id);
+  $("#p-queue").textContent = Q.cancelling ? "正在取消…" : Q.id ? "取消匹配" : "匹配真人";
+  $("#p-change").disabled = !!P.launch || !!Q.id;
+  for (const button of document.querySelectorAll(".play-choice")) button.disabled = locked || !!Q.id;
+}
 function renderPlayPicker() {
   const box = $("#play-picker");
   if (!box) return;
   const count = CACHE.games.length;
   $("#play-title").textContent = count ? `本站上架 ${count} 款游戏` : noGames;
   $("#play-hint").textContent = count > 1 ? "左右滑动选择" : "";
-  $("#p-queue").disabled = !count;
   if (!count) {
     box.replaceChildren();
     $("#play-current").textContent = "";
-    $("#p-start").disabled = true;
+    syncPlayControls();
     return;
   }
   const sel = $("#p-game").value || CACHE.games[0].id;
@@ -2985,7 +3005,7 @@ function renderPlayPicker() {
   </button>`).join("");
   a11yButtons(box);
   const cur = CACHE.games.find((g) => g.id === sel) ?? CACHE.games[0];
-  $("#p-start").disabled = !canQuickStart(cur);
+  syncPlayControls();
   $("#play-current").innerHTML = `<i>当前选择</i><b>${esc(cur.name)}</b>
     <span class="listing-info" title="${esc(cur.rules_id)}">${esc(listingInfo(cur))}</span>` +
     (cur.display?.summary && !P.running ? `<span class="listing-info">${esc(cur.display.summary)}</span>` : "") +
@@ -2997,6 +3017,7 @@ function renderPlayPicker() {
   });
 }
 window.pickGame = function (g) {
+  if (P.launch || P.running || Q.id) { showView("play"); return; }
   $("#p-game").value = g;
   showPlayPicker();
   showView("play");
@@ -3554,17 +3575,49 @@ function renderReport() {
 
 let mSSE = null;
 let mFinalEvents = null;
+let mRefresh = null;
+let mRender = null;
+function readTable(path, signal, headers) {
+  return api(path, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]) });
+}
+function clearGuess() {
+  GZ.revision++;
+  GZ.mid = GZ.data = GZ.busy = null;
+  $("#m-guess").replaceChildren();
+}
+function stopWatching() {
+  clearInterval(mtimer); mtimer = null;
+  if (mSSE) { mSSE.close(); mSSE = null; }
+  mRefresh?.controller.abort();
+  mRefresh = null;
+  if (mRender !== null) cancelAnimationFrame(mRender);
+  mRender = null;
+  mFinalEvents = null;
+  stopReplay();
+  if (!M.id) return;
+  MEVS = []; MSINCE = -1;
+  CM.evs = []; CM.mid = null;
+  clearGuess();
+  for (const id of ["#m-game", "#m-replay", "#m-log", "#m-cm"]) $(id).replaceChildren();
+  $("#m-eyebrow").textContent = "「 围 观 」";
+}
+
+function stopReplay() {
+  pauseReplay();
+  R.queued = false;
+  R.controller?.abort();
+  R = { playing: false, pos: 0, total: 0, seat: "spectator", timer: null };
+}
 
 window.gotoMatch = function (id) {
   if (!id) return;
-  M.id = id; MEVS = []; MSINCE = -1; M.replay = false; mFinalEvents = null;
+  stopWatching();
+  M.id = id; MEVS = []; MSINCE = -1; M.replay = false; M.final = false;
   resetBoardSelection();
   M.pendLb = true; // r28：本局游戏已知后，把右栏「战绩榜」同步切到该游戏（见 refreshMatchView）
   CM.evs = []; CM.mid = id; renderCommentary(); // r23：解说席随对局重置
   $("#m-id").value = id;
   showView("match");
-  clearInterval(mtimer); clearInterval(R.timer); R.playing = false;
-  if (mSSE) { mSSE.close(); mSSE = null; }
   $("#m-replay").innerHTML = "";
   $("#m-game").replaceChildren();
   $("#m-guess").innerHTML = ""; // r21：竞猜层随对局切换清空（GZ 数据由 refreshGuess 重建）
@@ -3586,17 +3639,22 @@ function startSSE() {
     if (mSSE !== es || M.id !== mid) return;
     try {
       const ev = JSON.parse(msg.data);
-      if (ev.seq > MSINCE) { MEVS.push(ev); MSINCE = ev.seq; pushCommentary(ev, true); renderCommentary(); }
-      // r21 修复（r17 遗留竞态）：回放拖动后日志归 loadStep 管——迟到的实时渲染不得覆盖 cur 高亮
-      if (!M.replay) renderLog($("#m-log"), MEVS);
-      refreshMatchView();
+      if (ev.seq <= MSINCE) return;
+      MEVS.push(ev); MSINCE = ev.seq; pushCommentary(ev, true);
+      if (mRender !== null) return;
+      mRender = requestAnimationFrame(() => {
+        mRender = null;
+        if (mSSE !== es || M.id !== mid || M.replay) return;
+        renderCommentary();
+        renderLog($("#m-log"), MEVS);
+        refreshMatchView();
+      });
     } catch {}
   };
   es.addEventListener("done", () => {
     // r47：A 局的 done 若晚于切桌到达，不能关掉 B 局的 SSE 或轮询
     if (mSSE !== es || M.id !== mid) return;
     mSSE.close(); mSSE = null;
-    clearInterval(mtimer);
     refreshMatchView();
   });
   es.onerror = () => {
@@ -3606,12 +3664,12 @@ function startSSE() {
 
 /* 终局直达时 view 常比 SSE 首包先返回。先把事件经 HTTP 补齐，再允许关闭 SSE/初始化回放；
    同一局只补一次，SSE 与 done 回调并发到达时共享同一个 Promise。 */
-function ensureFinalEvents(mid) {
+function ensureFinalEvents(mid, signal) {
   if (!mFinalEvents) {
     mFinalEvents = (async () => {
-      const j = await api(`/matches/${mid}/events?since=${MSINCE}`);
+      const j = await readTable(`/matches/${mid}/events?since=${MSINCE}`, signal);
       if (j.error) throw new Error(j.message || j.error);
-      if (M.id !== mid) return;
+      if (signal.aborted || M.id !== mid) return;
       for (const ev of j.events ?? []) {
         if (ev.seq > MSINCE) { MEVS.push(ev); MSINCE = ev.seq; pushCommentary(ev, false); }
       }
@@ -3622,14 +3680,37 @@ function ensureFinalEvents(mid) {
   return mFinalEvents;
 }
 
+/* Many SSE events can describe a single turn. At most one view read and
+   one follow-up refresh per table, even during the initial history burst. */
 async function refreshMatchView() {
+  if (M.replay || M.final || !M.id || !$("#v-match")?.classList.contains("on")) return;
+  if (mRefresh) { mRefresh.again = true; return; }
+  const job = mRefresh = { controller: new AbortController(), again: false };
+  try {
+    do {
+      job.again = false;
+      await readMatchView(job.controller.signal);
+    } while (job.again && mRefresh === job && !M.replay && !M.final);
+  } finally {
+    if (mRefresh === job) mRefresh = null;
+  }
+}
+async function readMatchView(signal) {
   // r47：离开围观页后，任何在途轮询都不再写 DOM / 改标题
   if (!M.id || !document.querySelector("#v-match")?.classList.contains("on")) return;
   const mid = M.id;
   try {
-    const v = await api(`/matches/${mid}/view`);
+    const v = await readTable(`/matches/${mid}/view`, signal);
     // 连续切桌时，上一局的响应可能晚于新局到达；旧响应绝不能覆盖新桌。
-    if (M.id !== mid || M.replay || !$("#v-match").classList.contains("on")) return;
+    if (signal.aborted || M.id !== mid || M.replay || !$("#v-match").classList.contains("on")) return;
+    if (v.error) {
+      if (v.code === "MATCH_NOT_FOUND") {
+        stopWatching();
+        $("#m-ttl").textContent = "对局不存在或已过期";
+        return;
+      }
+      throw new Error("VIEW_UNAVAILABLE");
+    }
     // 老网关没有 restored 标记；不能仅凭游戏名判断，否则会误认同名插件。
     if (v.restored === true || (v.game === "restored" && v.restored === undefined &&
         v.turn === undefined && typeof v.public?.aborted === "boolean")) {
@@ -3638,11 +3719,12 @@ async function refreshMatchView() {
       $("#m-game").innerHTML = "";
       if (matchFinished(v)) {
         const mid = M.id;
-        await ensureFinalEvents(mid);
-        if (M.id !== mid) return;
+        await ensureFinalEvents(mid, signal);
+        if (signal.aborted || M.id !== mid || M.replay) return;
+        M.final = true;
         clearInterval(mtimer);
         if (mSSE) { mSSE.close(); mSSE = null; }
-        R = { playing: false, pos: MSINCE, seat: "spectator", timer: null, total: MSINCE };
+        R = { playing: false, pos: MSINCE, seat: "spectator", timer: null, total: MSINCE, timeline: MEVS.slice() };
         renderReplayBar();
       }
       return;
@@ -3679,19 +3761,19 @@ async function refreshMatchView() {
     refreshGuess(v, mid); // r21：竞猜层随观战视图刷新（3s 轮询 + SSE 双驱动；终局 reveal 同步揭底）
     if (matchFinished(v)) {
       const mid = M.id;
-      await ensureFinalEvents(mid);
-      if (M.id !== mid) return;
+      await ensureFinalEvents(mid, signal);
+      if (signal.aborted || M.id !== mid || M.replay) return;
+      M.final = true;
       clearInterval(mtimer);
       if (mSSE) { mSSE.close(); mSSE = null; }
       if (matchFailed(v)) { $("#m-replay").textContent = "对局异常中断，仅可查看事件记录。"; return; }
-      R = { playing: false, pos: MSINCE, seat: "spectator", timer: null, total: MSINCE };
+      R = { playing: false, pos: MSINCE, seat: "spectator", timer: null, total: MSINCE, timeline: MEVS.slice() };
       renderReplayBar();
     }
   } catch {
-    if (M.id !== mid) return;
-    $("#m-ttl").textContent = "对局不存在或服务暂不可达";
-    clearInterval(mtimer);
-    if (mSSE) { mSSE.close(); mSSE = null; }
+    if (signal.aborted || M.id !== mid || M.replay) return;
+    mFinalEvents = null;
+    $("#m-ttl").textContent = "暂时无法读取对局，正在重试…";
   }
 }
 
@@ -3699,7 +3781,7 @@ async function refreshMatchView() {
    大众意见条 → 终局揭底（你猜对/猜错 · 群众识破/被骗）。纯观战娱乐层：不进事件流、不进回放；
    服务端进行中只回 counts（票数是观众自己投的，无信息特权）。MVP 仅狼人杀渲染 UI，
    其他游戏的竞猜 API 通用（猜胜者）但不开界面。 */
-const GZ = { mid: null, seats: [], alive: [], data: null, busy: false };
+const GZ = { mid: null, seats: [], alive: [], data: null, busy: null, revision: 0 };
 function guessVoterId() {
   let v = null;
   try { v = localStorage.getItem("arena_voter"); } catch {}
@@ -3716,10 +3798,13 @@ async function refreshGuess(v, mid = M.id) {
     if (GZ.mid) { GZ.mid = null; GZ.data = null; $("#m-guess").innerHTML = ""; }
     return;
   }
-  if (GZ.busy) return; // 投票回显优先，跳过本轮快照（3s 后自愈）
+  if (M.replay || (GZ.busy && !matchFinished(v))) return;
+  const revision = ++GZ.revision;
   try {
-    const g = await api(`/matches/${mid}/guess?voter_id=${encodeURIComponent(guessVoterId())}`);
-    if (M.id !== mid) return;
+    const g = await api(`/matches/${mid}/guess?voter_id=${encodeURIComponent(guessVoterId())}`, {
+      signal: AbortSignal.timeout(25000),
+    });
+    if (M.id !== mid || GZ.revision !== revision || M.replay) return;
     GZ.mid = mid;
     GZ.seats = (v.public.seats ?? []).slice();
     GZ.alive = (v.public.alive_seats ?? []).slice();
@@ -3728,22 +3813,23 @@ async function refreshGuess(v, mid = M.id) {
   } catch { /* 静默降级：竞猜层故障不影响观战主视图 */ }
 }
 window.castGuess = async function (seat) {
-  if (!M.id || GZ.busy) return;
+  if (!M.id || GZ.busy || M.replay || M.final) return;
   const mid = M.id;
-  GZ.busy = true;
+  const revision = GZ.busy = ++GZ.revision;
   try {
     const r = await api(`/matches/${mid}/guess`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ voter_id: guessVoterId(), seat }),
+      signal: AbortSignal.timeout(25000),
     });
-    if (M.id !== mid) return; // r47：切桌后旧票回显不得污染新桌竞猜状态
+    if (M.id !== mid || GZ.revision !== revision || M.replay) return; // r47：切桌后旧票回显不得污染新桌竞猜状态
     if (r && r.ok && GZ.data && !GZ.data.locked) {
       GZ.data = { ...GZ.data, counts: r.counts, total: r.total, mine: r.mine };
       renderGuess();
     }
   } catch { /* 网关不可达：静默，下轮刷新自愈 */ }
-  finally { GZ.busy = false; }
+  finally { if (GZ.busy === revision) GZ.busy = null; }
 };
 function guessBarsHTML(seats, counts) {
   const vals = seats.map((s) => Number(counts[String(s)] ?? 0));
@@ -3993,18 +4079,19 @@ function evPoint(e) {
 }
 function lanePct(seq, total) { return ((seq / Math.max(total, 1)) * 100).toFixed(2) + "%"; }
 function renderLanes() {
-  const game = eventGame(MEVS);
+  const timeline = R.timeline ?? MEVS;
+  const game = eventGame(timeline);
   const w = $("#m-lanes");
   if (!w) return;
-  const names = seatNames(MEVS);
+  const names = seatNames(timeline);
   const seats = Object.keys(names).map(Number);
   const total = R.total;
   let html = `<div class="lane"><div class="lab pub">公共轨</div><div class="track">` +
-    MEVS.filter((e) => evLane(e) === 0).map((e) =>
+    timeline.filter((e) => evLane(e) === 0).map((e) =>
       `<div class="pt ${evPoint(e)} ${e.seq <= R.pos ? "done" : ""}" style="left:${lanePct(e.seq, total)}" title="#${e.seq} ${evText(e, game).replace(/<[^>]+>/g, "")}" onclick="replaySeek(${e.seq})"></div>`).join("") + `</div></div>`;
   for (const s of seats) {
     html += `<div class="lane"><div class="lab"><b>${s}号</b> ${esc(names[s] ?? "")}</div><div class="track">` +
-      MEVS.filter((e) => evLane(e) === s).map((e) =>
+      timeline.filter((e) => evLane(e) === s).map((e) =>
         `<div class="pt ${evPoint(e)} ${e.seq <= R.pos ? "done" : ""}" style="left:${lanePct(e.seq, total)}" title="#${e.seq} ${evText(e, game).replace(/<[^>]+>/g, "")}" onclick="replaySeek(${e.seq})"></div>`).join("") + `</div></div>`;
   }
   html += `<div class="cursor" style="left:calc(var(--laneLab) + (100% - var(--laneLab)) * ${R.pos / Math.max(total, 1)})"></div>`;
@@ -4013,8 +4100,8 @@ function renderLanes() {
 function renderNowCard() {
   const c = $("#m-now");
   if (!c) return;
-  const e = MEVS[R.pos];
-  if (!e) { c.innerHTML = ""; return; }
+  const e = MEVS.find(event => event.seq === R.pos);
+  if (!e) { c.textContent = "该视角下没有可见事件"; return; }
   const kinds = { phase_started: "相位", round_started: "轮次", hand_started: "手牌", challenge_resolved: "开盒对质", vote_result: "计票", player_died: "出局", street_dealt: "发牌", said: "发言", last_words: "遗言", match_ended: "终局", match_started: "开局" };
   c.innerHTML = `<div class="seq">#${String(e.seq).padStart(2, "0")}</div><div class="tx"><span class="kind">${kinds[e.type] ?? "事件"}</span>${evText(e, eventGame(MEVS))}${reasonHTML(e)}</div>`;
 }
@@ -4040,76 +4127,140 @@ function renderReplayBar() {
   renderNowCard();
   renderLanes();
 }
-window.replaySeek = async function (pos) { M.replay = true; R.pos = pos; await loadStep(); };
-window.replaySeat = async function (s) { R.seat = s; await loadStep(); };
-window.replayToggle = function () {
-  R.playing = !R.playing;
-  const b = $("#rp");
-  if (b) b.textContent = R.playing ? "暂停" : "播放";
-  clearInterval(R.timer);
-  if (R.playing) {
-    R.timer = setInterval(async () => {
-      if (R.pos >= R.total) {
-        R.playing = false; clearInterval(R.timer);
-        const x = $("#rp"); if (x) x.textContent = "播放";
-        return;
-      }
-      R.pos += 1;
-      await loadStep();
-      const sl = document.querySelector("#m-replay input[type=range]");
-      if (sl) sl.value = String(R.pos);
-    }, 700);
-  }
+function pauseReplay() {
+  clearTimeout(R.timer);
+  R.timer = null;
+  R.playing = false;
+  const button = $("#rp");
+  if (button) button.textContent = "播放";
+}
+
+window.replaySeek = function (pos) {
+  pauseReplay();
+  M.replay = true;
+  R.pos = Math.min(R.total, Math.max(0, Math.trunc(pos)));
+  return loadStep();
 };
-async function loadStep() {
-  try {
-    // r15：自己参战的局自动带席位凭据——座位视角（私有信息）可用
-    const mid = M.id, { pos, seat } = R;
-    const headers = (mid && P.id === mid && P.token) ? { "x-seat-token": P.token } : undefined;
-    const j = await api(`/matches/${mid}/replay/step?to=${pos}&seat=${seat}`, headers ? { headers } : undefined);
-    if (M.id !== mid || pos !== R.pos || seat !== R.seat || !$("#v-match").classList.contains("on")) return;
-    if (j.error) {
-      $("#m-game").textContent = j.message || j.error;
-      clearInterval(R.timer); R.playing = false;
-      return;
+window.replaySeat = function (seat) {
+  pauseReplay();
+  M.replay = true;
+  R.seat = seat;
+  R.controller?.abort();
+  // An old private frame must disappear immediately when returning to spectator mode.
+  MEVS = R.timeline?.filter(e => e.seq <= R.pos) ?? [];
+  $("#m-game").replaceChildren();
+  renderLog($("#m-log"), MEVS, R.pos);
+  CM.evs = [];
+  renderCommentary(R.pos);
+  renderNowCard();
+  return loadStep();
+};
+window.replayToggle = function () {
+  if (R.playing) { pauseReplay(); return; }
+  M.replay = true;
+  R.playing = true;
+  const button = $("#rp");
+  if (button) button.textContent = "暂停";
+  if (R.pos >= R.total) R.pos = 0;
+  else R.pos++;
+  return loadStep();
+};
+
+function scheduleReplay(state) {
+  if (state !== R || !state.playing) return;
+  if (state.pos >= state.total) { pauseReplay(); return; }
+  clearTimeout(state.timer);
+  state.timer = setTimeout(() => {
+    if (state !== R || !state.playing) return;
+    state.pos++;
+    loadStep();
+  }, 700);
+}
+
+/* Never issue simultaneous replay requests for a table. While dragging the
+   slider, retain only the newest seek. A switch to another table aborts IPC. */
+function loadStep() {
+  clearGuess();
+  $("#m-ttl").textContent = "正在读取回放…";
+  const state = R;
+  const mid = M.id;
+  state.queued = true;
+  if (state.loading) return state.loading;
+  state.loading = (async () => {
+    while (state.queued && R === state && M.id === mid) {
+      state.queued = false;
+      const { pos, seat } = state;
+      const controller = state.controller = new AbortController();
+      const headers = (P.id === mid && P.token) ? { "x-seat-token": P.token } : undefined;
+      const label = $("#rp-pos");
+      if (label) label.textContent = `${pos}/${state.total} · 加载中`;
+      try {
+        const j = await readTable(`/matches/${mid}/replay/step?to=${pos}&seat=${seat}`, controller.signal, headers);
+        if (R !== state || M.id !== mid || !$("#v-match").classList.contains("on")) return;
+        if (pos !== state.pos || seat !== state.seat) continue;
+        state.queued = false;
+        if (j.code === "REPLAY_UNAVAILABLE") {
+          pauseReplay();
+          $("#m-ttl").textContent = "该步无法回放";
+          if (label) label.textContent = `${pos}/${state.total} · 不可用`;
+          $("#m-game").textContent = j.message || "该步无法回放，仍可查看事件记录。";
+          return;
+        }
+        if (!j.view || j.error) throw new Error("REPLAY_READ_FAILED");
+        // The server returns at most 120 events. Keep the public timeline for
+        // lanes, names and earlier steps. Only this response adds seat-private events.
+        const bySeq = new Map();
+        for (const e of state.timeline ?? []) if (e.seq <= pos) bySeq.set(e.seq, e);
+        for (const e of j.events ?? []) if (e.seq <= pos) bySeq.set(e.seq, e);
+        MEVS = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+        renderGame(j.view, $("#m-game"), false);
+        $("#m-ttl").textContent = `第 ${j.view.round} 轮 · ${gamePhaseName(j.view)}`;
+        $("#m-eyebrow").innerHTML = `「 回 放 」 <span style="letter-spacing:0;color:var(--grn)">● 事件 ${pos}/${state.total} · ${seat === "spectator" ? "上帝视角" : esc(seat) + "号视角"}</span>`;
+        renderLog($("#m-log"), MEVS, pos);
+        CM.evs = [];
+        for (const ev of MEVS) pushCommentary(ev);
+        renderCommentary(pos);
+        if (label) label.textContent = `${pos}/${state.total}`;
+        renderNowCard();
+        renderLanes();
+        const slider = document.querySelector("#m-replay input[type=range]");
+        if (slider) slider.value = String(pos);
+      } catch {
+        if (R !== state || controller.signal.aborted || pos !== state.pos || seat !== state.seat) continue;
+        pauseReplay();
+        $("#m-ttl").textContent = "回放未加载";
+        if (label) label.textContent = `${pos}/${state.total} · 未加载`;
+        $("#m-game").textContent = "暂时无法读取回放，请重新选择进度。";
+      } finally {
+        if (state.controller === controller) state.controller = null;
+      }
     }
-    if (j.view) renderGame(j.view, $("#m-game"), false);
-    $("#m-eyebrow").innerHTML = `「 回 放 」 <span style="letter-spacing:0;color:var(--grn)">● 事件 ${R.pos}/${R.total} · ${R.seat === "spectator" ? "上帝视角" : R.seat + "号视角"}</span>`;
-    if (j.events) {
-      MEVS = j.events;
-      renderLog($("#m-log"), MEVS, R.pos);
-      // r23：回放换源（全量事件替换）——解说历史一次性重建，按当前步截断渲染（与 cur 同步）
-      CM.evs = [];
-      for (const ev of j.events) pushCommentary(ev);
-      renderCommentary(R.pos);
-    }
-    const p = $("#rp-pos");
-    if (p) p.textContent = `${R.pos}/${R.total}`;
-    // r17：泳道 done 进度 + 红游标 + 摘要卡叙事指针随步进联动
-    renderNowCard();
-    renderLanes();
-    const sl2 = document.querySelector("#m-replay input[type=range]");
-    if (sl2) sl2.value = String(R.pos);
-  } catch { /* 网关暂不可达 */ }
+  })().finally(() => {
+    state.loading = null;
+    scheduleReplay(state);
+  });
+  return state.loading;
 }
 
 window.showPlayPicker = function () {
+  if (P.launch || Q.id) return;
   stopPlayPolling();
-  if (Q.id) stopQueue();
-  P.running = false; P.launch++;
+  P.running = false;
   $("#p-status").textContent = "";
   $("#p-msg").textContent = "";
+  $("#p-retry").textContent = "";
   $("#p-board").replaceChildren();
   $("#p-log").textContent = "尚未入座";
   $("#my-status").textContent = "尚未入座";
   $("#v-play")?.classList.remove("playing");
   const b = $("#p-change");
   if (b) b.style.display = "none";
+  renderPlayPicker();
   $("#play-picker")?.scrollIntoView({ behavior: "smooth", block: "center" });
 };
 function enterPlayMatch(matchId, seatToken, seatId, game, prefix = "") {
   P.id = matchId; P.token = seatToken; PEVS = []; PSINCE = -1;
-  P.seat = seatId; P.running = true; P.launch++;
+  P.seat = seatId; P.running = true; P.retries = 0;
   $("#p-board").replaceChildren();
   $("#p-log").textContent = "正在读取对局…";
   $("#p-game").value = game;
@@ -4122,24 +4273,18 @@ function enterPlayMatch(matchId, seatToken, seatId, game, prefix = "") {
   const ms = $("#my-status");
   if (ms) ms.innerHTML = `${esc(matchId)}<br>座位 ${seatId} 号 · ${esc(GAME_NAMES[game] ?? game)}`;
   $("#p-msg").textContent = "";
+  $("#p-retry").textContent = "";
   startPlayPolling();
 }
+const playVisible = () => $("#v-play").classList.contains("on");
 function stopPlayPolling() {
-  clearInterval(ptimer); ptimer = null;
+  clearTimeout(ptimer); ptimer = null;
+  P.pending?.abort();
   P.pending = null;
 }
 function startPlayPolling() {
   stopPlayPolling();
-  ptimer = setInterval(() => { if (!P.pending) pollPlay(); }, 1200);
   pollPlay();
-}
-
-function stopQueue() {
-  if (Q.timer) { clearInterval(Q.timer); Q.timer = null; }
-  if (Q.id && Q.token) {
-    fetch(`/api/v1/lobby/queue/${Q.id}?token=${encodeURIComponent(Q.token)}`, { method: "DELETE" }).catch(() => {});
-  }
-  Q.id = null; Q.token = null;
 }
 
 function queueStatusText(q) {
@@ -4151,115 +4296,137 @@ function playRequest(g) {
   const seats = Math.min(g.max_seats, Math.max(g.min_seats, SEATS_DEFAULT[g.id] ?? g.min_seats));
   return JSON.stringify({ game: g.id, seats, ...gameTerms(g) });
 }
-window.startPlay = async function () {
-  const g = listing($("#p-game").value);
-  if (!g || !canQuickStart(g)) return;
-  stopQueue(); // 快速开局与真人队列互斥
-  const launch = ++P.launch;
-  $("#p-status").textContent = "开局中…";
-  try {
-    const qs = await api("/lobby/quickstart", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: playRequest(g),
-    });
-    if (launch !== P.launch) return;
-    if (qs.error) { $("#p-status").textContent = "开局失败：" + launchError(qs); return; }
-    enterPlayMatch(qs.match_id, qs.seat_token, qs.seat_id, g.id);
-  } catch { if (launch === P.launch) $("#p-status").textContent = "开局失败：网关不可达"; }
-};
+window.startPlay = () => launchPlay("quickstart");
+window.queuePlay = () => Q.id ? pollQueue(true) : launchPlay("queue");
 
-async function pollQueue(game) {
-  if (!Q.id) return;
-  const ticket = Q.id;
+// 同一时间只发一份开局请求。切页可以暂停读取，但已经创建的席位仍要接收。
+async function launchPlay(kind) {
+  const g = listing($("#p-game").value);
+  const queue = kind === "queue";
+  if (!g || P.launch || P.running || Q.id || (!queue && !canQuickStart(g))) return;
+  P.launch = kind;
+  syncPlayControls();
+  const error = queue ? "匹配失败：" : "开局失败：";
+  $("#p-status").textContent = queue ? "正在匹配真人…" : "开局中…";
   try {
-    const q = await api(`/lobby/queue/${Q.id}?token=${encodeURIComponent(Q.token)}`);
-    if (ticket !== Q.id) return;
-    if (q.error) {
-      stopQueue();
-      $("#p-status").textContent = "匹配失败：" + q.error;
-      return;
+    const result = await api("/lobby/" + kind, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: playRequest(g), signal: AbortSignal.timeout(25000),
+    });
+    if (result.error) { $("#p-status").textContent = error + launchError(result); return; }
+    if (!queue || result.status === "matched") {
+      enterPlayMatch(result.match_id, result.seat_token, result.seat_id, g.id, queue ? "匹配成功 · " : "");
+    } else {
+      Q.id = result.ticket_id; Q.token = result.token; Q.game = g.id;
+      $("#p-status").textContent = queueStatusText(result);
+      if (playVisible()) Q.timer = setTimeout(pollQueue, 1200);
+      else pollQueue(true);
     }
-    if (q.status === "matched") {
-      Q.id = null; Q.token = null;
-      clearInterval(Q.timer); Q.timer = null;
-      enterPlayMatch(q.match_id, q.seat_token, q.seat_id, game, "匹配成功 · ");
-      return;
-    }
-    if (q.status === "cancelled" || q.status === "expired") {
-      stopQueue();
-      $("#p-status").textContent = q.status === "expired" ? "匹配超时，请重试" : "已取消匹配";
-      return;
-    }
-    $("#p-status").textContent = queueStatusText(q);
   } catch {
-    /* 网络瞬态：下一轮继续 */
+    $("#p-status").textContent = error + "网关不可达";
+  } finally {
+    P.launch = null;
+    syncPlayControls();
   }
 }
 
-window.queuePlay = async function () {
-  if (Q.id) { stopQueue(); $("#p-status").textContent = "已取消匹配"; return; }
-  const g = listing($("#p-game").value);
-  if (!g) return;
-  const launch = ++P.launch;
-  $("#p-status").textContent = "正在匹配真人…";
+async function pollQueue(cancel = false) {
+  if (!Q.id || Q.cancelling || (!cancel && (Q.pending || !playVisible()))) return;
+  clearTimeout(Q.timer); Q.timer = null;
+  Q.pending?.abort();
+  Q.cancelling = cancel;
+  const request = Q.pending = new AbortController();
+  const timeout = setTimeout(() => request.abort(), 15000);
+  const path = "/lobby/queue/" + Q.id;
+  const opts = { headers: { "x-queue-token": Q.token }, signal: request.signal };
+  syncPlayControls();
   try {
-    const q = await api("/lobby/queue", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: playRequest(g),
-    });
-    if (launch !== P.launch) {
-      if (q.ticket_id && q.token && q.status === "waiting") {
-        fetch(`/api/v1/lobby/queue/${q.ticket_id}`, { method: "DELETE", headers: { "x-queue-token": q.token } }).catch(() => {});
-      }
+    let q = await api(path, { ...opts, method: cancel ? "DELETE" : "GET" });
+    // 取消与凑满开局同时发生时，票已变成座位。用原凭据取回，不把玩家留在局外。
+    if (q.error === "QUEUE_ALREADY_MATCHED") q = await api(path, opts);
+    if (Q.pending !== request) return;
+    if (q.status === "waiting") {
+      $("#p-status").textContent = queueStatusText(q);
       return;
     }
-    if (q.error) { $("#p-status").textContent = "匹配失败：" + launchError(q); return; }
-    Q.id = q.ticket_id; Q.token = q.token;
+    if (q.error && !["QUEUE_NOT_FOUND", "QUEUE_EXPIRED", "QUEUE_FORBIDDEN"].includes(q.error)) {
+      throw new Error(q.error);
+    }
+    const game = Q.game;
+    Q.id = Q.token = Q.game = null;
     if (q.status === "matched") {
-      Q.id = null; Q.token = null;
-      enterPlayMatch(q.match_id, q.seat_token, q.seat_id, g.id, "匹配成功 · ");
-      return;
+      enterPlayMatch(q.match_id, q.seat_token, q.seat_id, game, "匹配成功 · ");
+    } else {
+      $("#p-status").textContent = q.status === "cancelled" ? "已取消匹配" : "匹配已失效，请重试";
     }
-    $("#p-status").textContent = queueStatusText(q);
-    Q.timer = setInterval(() => pollQueue(g.id), 1200);
-  } catch { if (launch === P.launch) $("#p-status").textContent = "匹配失败：网关不可达"; }
-};
+  } catch {
+    if (Q.pending === request) $("#p-status").textContent = "暂时无法确认匹配状态，稍后自动重试。";
+  } finally {
+    clearTimeout(timeout);
+    if (Q.pending === request) {
+      Q.pending = null; Q.cancelling = false;
+      syncPlayControls();
+      if (Q.id && playVisible()) Q.timer = setTimeout(pollQueue, 1200);
+    }
+  }
+}
 
 async function pollPlay() {
-  // r47：离开试玩页后不再拉隐藏页数据
-  if (!P.running || !$("#v-play")?.classList.contains("on")) return;
+  if (!P.running || P.pending || !playVisible()) return;
+  ptimer = null;
   const mid = P.id;
-  const request = P.pending = {};
+  const request = P.pending = new AbortController();
+  const timeout = setTimeout(() => request.abort(), 25000);
+  const headers = { "x-seat-token": P.token };
+  const read = async path => {
+    const result = await api("/matches/" + mid + "/" + path, { headers, signal: request.signal });
+    if (result.error) throw new Error(result.error);
+    return result;
+  };
   try {
-    const headers = { "x-seat-token": P.token };
-    const v = await api(`/matches/${mid}/view`, { headers });
+    const v = await read("view");
     if (P.pending !== request) return;
-    if (v.error) throw new Error(v.error);
-    const evs = await api(`/matches/${mid}/events?since=${PSINCE}`, { headers });
+    const evs = await read("events?since=" + PSINCE);
     if (P.pending !== request) return;
-    if (evs.events.length) { PEVS.push(...evs.events); PSINCE = evs.events[evs.events.length - 1].seq; }
+    for (const e of evs.events) {
+      if (e.seq > PSINCE) { PEVS.push(e); PSINCE = e.seq; }
+    }
     renderGame(v, $("#p-board"), true);
     renderLog($("#p-log"), PEVS);
-    if (matchFinished(v)) {
-      clearInterval(ptimer);
+    if (matchFailed(v)) {
       P.running = false;
-      if (matchFailed(v)) { $("#p-status").textContent = "对局异常中断，仅可查看事件记录。"; return; }
-      const rep = await api(`/matches/${mid}/replay`, { headers });
+      $("#p-status").textContent = "对局异常中断，仅可查看事件记录。";
+    } else if (matchFinished(v)) {
+      // 结算详情也可能暂时不可用，收到后再停止轮询。
+      const rep = await read("replay");
       if (P.pending !== request) return;
+      P.running = false;
       const scoreTxt = rep.scores ? Object.entries(rep.scores).map(([k, x]) => `${k}号${x === 1 ? "胜" : x === 0.5 ? "平" : x === 0 ? "负" : "得分 " + x}`).join(" ") : "";
       const my = (rep.ratings ?? []).find((r) => r.seat === v.you.seat);
       $("#p-status").innerHTML = `对局结束 · <span style="color:var(--grn)">${esc(scoreTxt)}</span>` +
         (my ? ` · 我的 elo ${Math.round(my.old)}→<span style="color:var(--amb)">${Math.round(my.new)}</span>（${my.delta > 0 ? "+" : ""}${my.delta}）` : "") +
         ` · <button class="mini" onclick="gotoMatch('${esc(P.id)}')">复盘本局</button>`;
     }
-  } catch {
+    P.retries = 0;
+    $("#p-retry").textContent = "";
+  } catch (error) {
     if (P.pending !== request) return;
-    $("#p-board").textContent = "暂时无法读取对局，请检查连接或重新开局。";
-    clearInterval(ptimer); ptimer = null;
+    if (["SEAT_TOKEN_INVALID", "SEAT_INVALID", "MATCH_NOT_FOUND", "AUTH_INVALID"].includes(error.message)) {
+      P.running = false;
+      $("#p-retry").textContent = "";
+      $("#p-board").textContent = "对局或座位凭据已失效，请重新开局。";
+    } else {
+      // 仅重试读取。保留最近的棋盘和本回合输入，不自动重发玩家动作。
+      P.retries = Math.min(P.retries + 1, 4);
+      $("#p-retry").textContent = "暂时无法更新局面，稍后自动重试。";
+    }
   } finally {
-    if (P.pending === request) P.pending = null;
+    clearTimeout(timeout);
+    if (P.pending === request) {
+      P.pending = null;
+      if (!P.running) syncPlayControls();
+      else if (playVisible()) ptimer = setTimeout(pollPlay, [1200, 1000, 2000, 4000, 6000][P.retries]);
+    }
   }
 }
 
@@ -4272,13 +4439,14 @@ window.act = async function (action, turn) {
       method: "POST",
       headers: { "content-type": "application/json", "x-seat-token": P.token },
       body: JSON.stringify({ action, turn }),
+      signal: AbortSignal.timeout(25000),
     });
     const j = await r.json();
     if (P.id === mid && P.running) $("#p-msg").textContent = j.ok ? "" : "动作被拒：" + j.error;
-  } catch { if (P.id === mid && P.running) $("#p-msg").textContent = "提交失败：网关不可达"; }
+  } catch { if (P.id === mid && P.running) $("#p-msg").textContent = "未收到动作回执，正在核对局面，请勿重复提交。"; }
   finally {
     if (ACT_BUSY === mid) ACT_BUSY = null;
-    if (P.id === mid) pollPlay();
+    if (P.id === mid && P.running) startPlayPolling();
   }
 };
 
