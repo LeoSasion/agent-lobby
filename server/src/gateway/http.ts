@@ -558,6 +558,14 @@ export class Gateway {
         for (const [k, v] of Object.entries(data.agentNames)) {
           this.agentNames.set(k, v);
         }
+        // 同一游戏的不同规则版本共用 house ID。回退时按当前安装包的已校验名称
+        // 恢复已有机器人，避免上一版的暖场改名串到本版榜单。历史席名仍看开局事件。
+        for (const [id, entry] of this.games) {
+          if (entry.source !== "installed" || !entry.createBot) continue;
+          for (const { agent, name } of houseBotsFor(id, entry.game.meta.maxSeats, entry.createBot)) {
+            if (this.agentNames.has(agent)) this.agentNames.set(agent, name);
+          }
+        }
       }
       // 恢复对局记录（终局壳 + r15 中止壳——无游戏状态，仅列表展示与事件回放；排行榜已由 ratings 覆盖）
       if (data.matches) {
@@ -2527,7 +2535,6 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
  *  r15 起另有 Bearer api_key + seatAgents 归属链（见 resolveSeatIdentity）。 */
 class RestoredMatch extends Match {
   private readonly restoredEvents: readonly MatchEvent[];
-  private readonly restoredScores: Record<SeatId, number> | null;
 
   constructor(
     id: string,
@@ -2559,17 +2566,27 @@ class RestoredMatch extends Match {
       },
       drivers: new Map(),
     });
+    // 恢复父类的终局状态，使 viewFor 和 currentResult 一致，无需加载原版游戏。
+    this.finished = true;
     this.restoredEvents = persisted?.events ?? [];
-    const scores = persisted?.scores ?? null;
-    this.restoredScores =
-      scores && typeof scores === "object" && Object.keys(scores).length > 0
-        ? Object.fromEntries(Object.entries(scores).map(([k, v]) => [Number(k), v as number]))
-        : null;
+    const saved = persisted?.aborted ? null : persisted?.scores;
+    if (saved && typeof saved === "object" && Object.keys(saved).length > 0) {
+      const scores = Object.fromEntries(Object.entries(saved).map(([k, v]) => [Number(k), v]));
+      this.result = {
+        matchId: id,
+        scores,
+        // 精细名次依赖原始局面，只有原版规则仍上架时才能经 /replay/step 重建。
+        placements: placementsFromScores(scores, "由终局比分推算（恢复壳无运行态）"),
+        events: this.restoredEvents,
+        gameEvents: [],
+      };
+    }
   }
 
-  /** 恒为已结束（这些记录只可能来自 persistState 的 isFinished 过滤） */
-  override isFinished(): boolean {
-    return true;
+  override viewFor(viewer: SeatId | "spectator"): AgentView {
+    // 历史事件保留原始序号，先按视角过滤，再取最近 50 条。
+    const visible = this.eventsFor(viewer);
+    return { ...super.viewFor(viewer), history: visible.slice(-50), history_truncated: visible.length > 50 };
   }
 
   /** 透传持久化事件：再落盘时不丢（persistState 经 rawEvents 取数） */
@@ -2585,20 +2602,5 @@ class RestoredMatch extends Match {
       if (viewer === "spectator") return false;
       return e.visibility.seats.includes(viewer);
     });
-  }
-
-  override currentResult(): MatchResult | null {
-    if (!this.restoredScores) return null;
-    return {
-      matchId: this.id,
-      scores: this.restoredScores,
-      // r30c：此前返回空数组「不臆造」。但空数组与「无此对局/未终局」无法区分，客户端读 result.placements
-      // 会以为名次缺失。现用终局比分按统一兜底口径推算（同分并列），note 明示来源——
-      // 比分是落盘的真实数据，不是臆造；缺的只是"身份/筹码"这类需要 state 才能给出的细化名次，
-      // 那部分仍请走 /replay/step（重建 state 后由游戏自实现的 placements 给出）。
-      placements: placementsFromScores(this.restoredScores, "由终局比分推算（恢复壳无运行态）"),
-      events: this.restoredEvents,
-      gameEvents: [],
-    };
   }
 }

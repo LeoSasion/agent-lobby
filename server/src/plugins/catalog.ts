@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { open, readFile, realpath } from "node:fs/promises";
-import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { builtinGame, builtinIds } from "./builtins.ts";
 import type { GamePlugin, ListedGame, Records } from "./types.ts";
 
@@ -68,8 +68,10 @@ async function readPackage(path: string): Promise<Buffer> {
   }
 }
 
-export async function loadCatalog(filename?: string): Promise<ListedGame[]> {
-  return readCatalog(filename);
+type Capture = (id: string, bytes: Buffer, pinned: boolean) => void;
+
+export async function loadCatalog(filename?: string, capture?: Capture): Promise<ListedGame[]> {
+  return readCatalog(filename, undefined, capture);
 }
 
 /** Check the manifest structure, but only execute the requested developer package. */
@@ -77,18 +79,20 @@ export async function loadCatalogEntry(
   filename: string, id: string, capture?: (bytes: Buffer) => void,
 ): Promise<ListedGame | undefined> {
   checkId(id);
-  const [selected] = await readCatalog(filename, id, capture);
+  const [selected] = await readCatalog(filename, id, capture && ((_, bytes) => capture(bytes)));
   return selected;
 }
 
 async function readCatalog(
-  filename?: string, selected?: string, capture?: (bytes: Buffer) => void,
+  filename?: string, selected?: string, capture?: Capture,
 ): Promise<ListedGame[]> {
   const legacy = filename === undefined;
+  // Resolve the station directory once. A switched directory symlink must
+  // never pair the manifest of one release with another release's modules.
   const root = legacy ? "" : await realpath(dirname(resolve(filename)));
   const config: unknown = legacy
     ? { games: builtinIds.map(id => ({ id, records: "ranked", warmup: true })) }
-    : JSON.parse(await readFile(filename, "utf8"));
+    : JSON.parse(await readFile(resolve(root, basename(filename)), "utf8"));
   object(config, ["games"], "catalog");
   check(Array.isArray(config.games), "expected a games array");
   const seen = new Set<string>();
@@ -116,7 +120,7 @@ async function readCatalog(
       check(plugin.version === pin, id + " version mismatch");
       rulesId = id + "@" + pin + ":" + digest;
       // Offline delivery uses exactly the inspected bytes, including a BOM or CRLF.
-      if (id === selected) capture?.(bytes);
+      capture?.(id, bytes, sha256 !== undefined);
     }
     check(!warmup || plugin.createBot, id + " warmup needs createBot");
     games.push({ ...plugin, source: file === undefined ? "builtin" : "installed", rulesId, records, warmup, display });

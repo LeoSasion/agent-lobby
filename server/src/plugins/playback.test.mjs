@@ -141,6 +141,16 @@ test("leaving a seat replay clears the table and returning starts a fresh specta
   requests.at(-1).resolve({});
 });
 
+test("historical rows do not inherit the name of a replacement game", () => {
+  const listing = id => id === "relay" ? { rules_id: "relay@1:next", name: "新版" } : null;
+  const label = runInNewContext(section("function matchGameName(", "function renderWall()") + "matchGameName",
+    { listing, GAME_NAMES: { relay: "新版", othello: "黑白棋" } });
+  assert.equal(label({ game: "relay", rules_id: "relay@1:old" }), "relay（历史版本）");
+  assert.equal(label({ game: "relay", rules_id: "relay@1:next" }), "新版");
+  assert.equal(label({ game: "othello", rules_id: "othello" }), "黑白棋");
+  assert.equal(label({ game: "retired", rules_id: "retired@1:old" }), "retired（历史版本）");
+});
+
 test("a plugin phase name alone cannot settle a table or announce a failure", () => {
   const { c } = stage();
   const finished = runInNewContext("matchFinished", c);

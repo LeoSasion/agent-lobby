@@ -73,6 +73,31 @@ PORT=8788 npm start
 
 同一游戏 ID 的第三方规则以版本和文件摘要区分。不同规则的本地排名独立。原规则未上架时，旧局仍可按权限读取已有事件，逐步重演返回 `410 REPLAY_UNAVAILABLE`。重新上架同一份规则后可重演仍在窗口内的旧局。
 
+## 星球清单快照与版本切换
+
+从 `server/` 运行。下面先把示例星球保存为 A，然后准备一份只上架黑白棋的候选清单 B。两个输出目录都需要是新目录。
+
+```sh
+mkdir -p ../data/demo-releases
+npm run bundle:games -- examples/planet.json ../data/demo-releases/A
+printf '%s\n' '{"games":[{"id":"othello","records":"replay"}]}' > ../data/demo-releases/candidate.json
+npm run bundle:games -- ../data/demo-releases/candidate.json ../data/demo-releases/B
+npm run diff:games -- ../data/demo-releases/A/games.json ../data/demo-releases/B/games.json
+```
+
+`bundle:games` 使用和启动时相同的加载检查，按本站的上架顺序生成 `games.json`，保留记录模式、暖场设置和展示文字。每个外部游戏以本次检查读取的原始字节写入 `<id>.mjs`，并在新清单中固定摘要。内置规则仍来自运行服务端的代码。快照不含状态文件、节点密钥或其他目录内容。开发者的 `pack:game` 交付包只含单款游戏，整站快照则以站方最终编排的清单为输入。
+
+`diff:games` 依次检查两份清单。命令只读取本地目录，不访问正在运行的站点。若当前服务上线后磁盘文件曾被替换，请将 A 的 `rules_id` 和站点 `GET /api/v1/games` 对照，确认旧版本仍可恢复。上例的 `removed` 包含星港接力，`unchanged` 包含黑白棋。只调整顺序时可对照 `before_order` 和 `after_order`。
+
+| 差异 | 切换后的影响 |
+| --- | --- |
+| `added` 或 `removed` | 影响新开局可选的游戏。原规则离线期间不能逐步重演旧局 |
+| `changed[].fields` 包含 `rules_id` | 新版使用独立的本地排名。即使标称版本不变，改动外部文件的字节也会产生此差异 |
+| 仅 `records`、`warmup` 或 `display` 变化 | 变更本站记录方式、表演局或展示，不改变规则标识 |
+| 仅 `sha256_pinned` 变化 | 当前读取的规则相同，后续启动时的文件摘要检查方式变化。内置游戏该项为 `null` |
+
+通过检查后由站方决定是否启用。切换前等待现有对局结束，正常停止网关并确认状态已保存。将 `ARENA_GAME_CATALOG` 指向 B 的 `games.json` 后重启，保持本站 `ARENA_DATA_FILE` 和密钥位置不变，避免两个进程同时写入同一状态文件。若需回退，以相同步骤改回 A。不要用旧状态文件覆盖切换后新增的对局。若内置游戏的代码也发生变化，还需要使用与 A 匹配的服务端版本。上述两条工具命令都不会启动、停止或切换线上服务。
+
 ## 第三方开发者
 
 ### 创建和验收一个新游戏
@@ -156,4 +181,4 @@ MCP 通过 `arena_games` 查看目录，在 `arena_join`、`arena_queue` 或 `ar
 
 ## 回归验证
 
-在 `server/` 下运行 `npm run test:plugins`。测试启动独立网关，覆盖双星目录、同包不同记录方式、版本更换、空目录、机器人缺失、故障收口、视角过滤、重启恢复、客户端条件变化、进程退出、超时、过量分配、名额释放和 Webhook 重试。完整检查使用 `npm ci` 后执行 `npm test`。
+在 `server/` 下运行 `npm run test:plugins`。测试启动独立网关，覆盖双星目录、同包不同记录方式、版本更换、空目录、机器人缺失、故障收口、视角过滤、重启恢复、客户端条件变化、进程退出、超时、过量分配、名额释放、Webhook 重试、清单快照、版本差异、回退及回放切页。完整检查使用 `npm ci` 后执行 `npm test`。

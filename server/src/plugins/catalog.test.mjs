@@ -92,9 +92,9 @@ async function withGateway(f, games, check) {
   const server = createServer((req, res) => gw.handle(req, res).catch(e => gw.failErr(res, e)));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const api = async (path, status = 200, body) => {
+  const api = async (path, status = 200, body, headers) => {
     const response = await fetch("http://127.0.0.1:" + server.address().port + "/api/v1" + path, {
-      method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+      method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined, headers,
       signal: AbortSignal.timeout(20000),
     });
     const json = await response.json();
@@ -105,6 +105,7 @@ async function withGateway(f, games, check) {
     await check(gw, api);
     await gw.persistState();
   } finally {
+    await gw.close();
     await new Promise(resolve => server.close(resolve));
   }
 }
@@ -185,9 +186,52 @@ test("changing an installed game's bytes cannot mix ranks or reinterpret old mov
   });
   await writeFile(f.module, source);
   await withGateway(f, games, async (_, api) => {
-    assert.equal((await api("/leaderboard/star_race")).leaderboard.length, 2);
+    // No new match should be needed to correct the newer warmup's bot names.
+    const rows = (await api("/leaderboard/star_race")).leaderboard;
+    assert.deepEqual(Object.fromEntries(rows.map(r => [r.agent, r.name])), {
+      "house:star_race:1": "领航员-1", "house:star_race:2": "领航员-2",
+    });
+    assert.equal((await api("/agents/house:star_race:1")).name, "领航员-1");
     const frame = await api("/matches/" + id + "/replay/step");
     assert.equal(frame.view.public.position, 11);
+  });
+});
+
+test("restored views agree with the final replay and filter history by seat", async t => {
+  const f = await files(t);
+  const games = [{ ...race, records: "ranked" }];
+  await writeFile(f.module, source.replace("const finish = 11;", "const finish = 1;")
+    .replace("events: [{ type:", `events: [
+      { type: "pilot_note", visibility: { seats: [1] }, data: {} },
+      { type: "bot_note", visibility: { seats: [2] }, data: {} },
+      { type:`));
+  let player;
+  await withGateway(f, games, async (gw, api) => {
+    player = await api("/lobby/quickstart", 200, { game: race.id, name: "旅人" });
+    await api("/matches/" + player.match_id + "/actions", 200, { action: { type: "drift" } },
+      { "x-seat-token": player.seat_token });
+    await settled(gw, player.match_id);
+  });
+  await withGateway(f, games, async (_, api) => {
+    const path = "/matches/" + player.match_id;
+    const bearer = { authorization: "Bearer " + player.api_key };
+    await api(path + "/view", 401, undefined, { "x-seat-token": player.seat_token });
+    const seat = await api(path + "/view", 200, undefined, bearer);
+    const spectator = await api(path + "/view");
+    const replay = await api(path + "/replay");
+    assert.equal(seat.restored, true);
+    assert.equal(seat.you.status, "finished");
+    assert.equal(seat.you.active, false);
+    assert.equal(spectator.you.status, "spectator");
+    assert.deepEqual(seat.result.winners, [1]);
+    assert.deepEqual(seat.result, replay.result);
+    assert.deepEqual(spectator.result, replay.result);
+    assert.deepEqual(spectator.history, replay.events);
+    assert.deepEqual((await api(path + "/view?slim=1", 200, undefined, bearer)).history, []);
+    assert.ok(!spectator.history.some(e => e.type.endsWith("_note")));
+    assert.deepEqual(seat.history.filter(e => e.type.endsWith("_note")).map(e => e.type), ["pilot_note"]);
+    const rows = (await api("/leaderboard/star_race")).leaderboard;
+    assert.equal(rows.find(r => r.agent === player.agent_id).name, "旅人");
   });
 });
 
@@ -223,9 +267,13 @@ test("an interrupted game remains interrupted after repeated restarts and delist
   for (const games of [[race], [], [race]]) {
     await withGateway(f, games, async (_, api) => {
       assert.equal((await api("/matches")).matches[0].aborted, true);
-      assert.equal((await api("/matches/m_interrupted/view?slim=1")).restored, true);
+      const view = await api("/matches/m_interrupted/view?slim=1");
+      assert.equal(view.restored, true);
+      assert.equal(view.public.aborted, true);
+      assert.equal(view.result, null);
       const replay = await api("/matches/m_interrupted/replay");
       assert.equal(replay.aborted, true);
+      assert.equal(replay.result, null);
       assert.equal(replay.scores, null);
     });
   }

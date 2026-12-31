@@ -3427,6 +3427,14 @@ function updatePbStats() {
   }
 }
 
+function matchGameName(m) {
+  // A new package may reuse the id and change the name. Historical matches
+  // retain their rules_id, so avoid relabeling their results with the new name.
+  const current = listing(m.game);
+  if (m.rules_id && m.rules_id !== (current?.rules_id ?? m.game)) return m.game + "（历史版本）";
+  return current?.name ?? GAME_NAMES[m.game] ?? m.game;
+}
+
 function renderWall() {
   // r48：直播墙每 4s 全量重建；若键盘焦点在某个 TV 卡上，重建后要还回去
   const active = document.activeElement;
@@ -3446,9 +3454,9 @@ function renderWall() {
       stage = `<div class="ministage">${miniStageInner(m, v)}</div>`;
     }
     const details = `<div class="tvmeta">${meta}</div>${seatsline}<div class="evflow"></div><div class="tvcm"><span class="tx dim">解说席就位…</span></div>`;
-    return `<div class="tv${lead}" id="tv-${esc(m.match_id)}" tabindex="0" role="button" aria-label="围观 ${esc(GAME_NAMES[m.game] ?? m.game)} 对局 ${esc(m.match_id)}" onclick="gotoMatch('${esc(m.match_id)}')">
+    return `<div class="tv${lead}" id="tv-${esc(m.match_id)}" tabindex="0" role="button" aria-label="围观 ${esc(matchGameName(m))} 对局 ${esc(m.match_id)}" onclick="gotoMatch('${esc(m.match_id)}')">
       <div class="tvhead"><span class="tvno num">CH-${String(i + 1).padStart(2, "0")} · ${esc(m.match_id)}</span>
-      <span class="tvname">${esc(GAME_NAMES[m.game] ?? m.game)}</span><span class="livedot">直播中</span></div>
+      <span class="tvname">${esc(matchGameName(m))}</span><span class="livedot">直播中</span></div>
       ${isLead ? `<div class="tvlead-body">${stage}<div class="tvlead-side">${details}</div></div>` : `${stage}${details}`}
       <div class="tvfoot">${stats}<span class="go">进入围观 →</span></div>
     </div>`;
@@ -3487,7 +3495,7 @@ async function loadWallViews() {
 function renderSched() {
   const rows = CACHE.matches.slice(0, 8).map((m) => {
     const t = m.started_at ? new Date(m.started_at).toTimeString().slice(0, 5) : "--:--";
-    const g = esc(GAME_NAMES[m.game] ?? m.game);
+    const g = esc(matchGameName(m));
     const vs = (m.seats ?? []).slice(0, 6).map((s) => `<b>${esc(s)}</b>`).join(" / ");
     const live = !m.finished;
     const ch = live ? WALL.live.findIndex((x) => x.match_id === m.match_id) : -1;
@@ -3535,7 +3543,7 @@ function renderClassics() {
     ? fin.map((m) => `
       <div class="mrow" style="flex-wrap:wrap;cursor:pointer" onclick="gotoMatch('${esc(m.match_id)}')">
         <span class="num ell" style="color:var(--dim);width:52px;flex:none">${esc(m.match_id.slice(2, 8))}</span>
-        <span class="ell" style="flex:1">${esc(GAME_NAMES[m.game] ?? m.game)}</span>
+        <span class="ell" style="flex:1">${esc(matchGameName(m))}</span>
         <span style="color:var(--amb);flex:none;font-size:12px">看回放</span>
         <span class="ell" style="flex-basis:100%;font-size:12px;color:var(--dim)">${esc(m.headline)}</span>
       </div>`).join("")
@@ -3557,7 +3565,7 @@ async function updateTicker(matches) {
     const fin = matches.filter((m) => m.finished && m.headline).slice(0, 3);
     if (fin.length) {
       // r48：这里存纯文本，交付前统一 esc；原先把 esc 后的串再 esc，A&B 会显示成 A&amp;B
-      TK.items = fin.map((m) => ({ mid: m.match_id, text: `${GAME_NAMES[m.game] ?? m.game}桌 ${m.match_id.slice(2, 7)} 散场 · ${m.headline}` }));
+      TK.items = fin.map((m) => ({ mid: m.match_id, text: `${matchGameName(m)}桌 ${m.match_id.slice(2, 7)} 散场 · ${m.headline}` }));
       $("#ticker").innerHTML = TK.items.slice(0, 3).map((t) => `<span onclick="gotoMatch('${esc(t.mid)}')">${esc(t.text)}</span>`).join("");
     }
   }
@@ -3569,7 +3577,7 @@ function renderReport() {
   if (!fin.length) { $("#report").textContent = "暂无战报"; return; }
   $("#report").innerHTML = fin.map((m) => {
     const t = new Date(m.started_at ?? Date.now()).toTimeString().slice(0, 5);
-    return `<div class="ell"><span class="t">${t}</span> ${esc(GAME_NAMES[m.game] ?? m.game)}桌 ${esc(m.match_id.slice(2, 7))} · ${esc(m.headline)}</div>`;
+    return `<div class="ell"><span class="t">${t}</span> ${esc(matchGameName(m))}桌 ${esc(m.match_id.slice(2, 7))} · ${esc(m.headline)}</div>`;
   }).join("");
 }
 
