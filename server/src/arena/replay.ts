@@ -4,7 +4,7 @@
  */
 
 import type { Action, MatchEvent, SeatId } from "../protocol.ts";
-import type { GameModule } from "../games/types.ts";
+import type { GameEvent, GameModule } from "../games/types.ts";
 import { mulberry32 } from "../rng.ts";
 import type { RecordedGameEvent } from "./match.ts";
 
@@ -48,18 +48,21 @@ export function replayToState(
   game: GameModule<unknown>,
   events: readonly MatchEvent[],
   uptoSeq: number,
+  onEvent?: (event: GameEvent) => void,
 ): { state: unknown; terminal: boolean } {
   const started = events.find((e) => e.type === "match_started");
   if (!started) throw new Error("回放失败：缺少 match_started 事件");
   const rng = mulberry32(started.data.seed as number);
   const seats = started.data.seats as SeatId[];
   let state: unknown = game.init(seats, rng);
-  game.initialEvents?.(state);
+  const opening = game.initialEvents?.(state);
+  if (onEvent) opening?.forEach(onEvent);
   for (const ev of events) {
     if (ev.seq > uptoSeq) break;
     if (ev.type !== "acted") continue;
     const res = game.apply(state, ev.data.seat as SeatId, ev.data.action as Action, rng);
     state = res.state;
+    if (onEvent) res.events.forEach(onEvent);
   }
   return { state, terminal: game.isTerminal(state) };
 }

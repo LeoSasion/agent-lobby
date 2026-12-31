@@ -144,6 +144,12 @@ async function execute(job: Job): Promise<void> {
   }
   const { bots, ...expected } = job.descriptor;
   if (JSON.stringify(expected) !== JSON.stringify(descriptor) || !!bots !== !!plugin.createBot) abort();
+  if (job.kind === "verify") {
+    const { verifyTrial } = await import("./verify-trial.ts");
+    const report = await verifyTrial(plugin, job.source, job.trial);
+    send({ kind: "verified", report });
+    return;
+  }
   if (job.kind === "replay") {
     send({ kind: "replayed", view: buildFrame(plugin.game, job.frame) });
     return;

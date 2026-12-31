@@ -462,6 +462,9 @@ export class Match {
     };
     await Promise.all(toDrive.map(seat => this.drive(seat, grace, stopped, failStep).catch(failStep)));
     if (this.finished) return;
+    // A timed-out move is recorded twice. Reuse its pre-application visibility
+    // so a stateful hook cannot expose one copy to a different audience.
+    const visBatch = new Map<SeatId, MatchEvent["visibility"]>();
     // 超时兜底：未提交者执行游戏默认动作（并校验其合法性——这是游戏模块的契约）
     for (const seat of active) {
       if (!this.received.has(seat)) {
@@ -475,16 +478,17 @@ export class Match {
         this.submittedAt.set(seat, Date.now());
         // r10 dc10-d2：timed_out 也带 submitted_at（=兜底时刻，与配对 acted 的 Δ0 一致）——
         // 文档 §6.1/§6.3 写的是 acted/timed_out 均有，原实现漏了 timed_out（0/6 不带）
-        this.store.append("timed_out", { seat, default_action: action }, this.eventVisibility(seat, action), this.submittedAt.get(seat));
+        const visibility = this.eventVisibility(seat, action);
+        visBatch.set(seat, visibility);
+        this.store.append("timed_out", { seat, default_action: action }, visibility, this.submittedAt.get(seat));
       }
     }
     // r27-e 防御纵深：同时相位批次内先手 apply 可能「收齐即结算」推进相位，
     // 后手 acted 的可见性若在循环内逐席位计算会看到新相位——狼人杀曾因此把预言家
     // 的 check 以 all 可见性写库（验人目标全场可见）。批次统一以循环前状态裁定，
     // 与各席位提交时 validate 所见的相位一致（顺序相位单席位批次两者等价）。
-    const visBatch = new Map<SeatId, MatchEvent["visibility"]>();
     for (const seat of active) {
-      visBatch.set(seat, this.eventVisibility(seat, this.received.get(seat)!));
+      if (!visBatch.has(seat)) visBatch.set(seat, this.eventVisibility(seat, this.received.get(seat)!));
     }
     // 确定性：同时相位按座位号顺序应用；游戏模块异常不外抛，转为 match_failed 优雅终局
     for (const seat of [...active].sort((a, b) => a - b)) {

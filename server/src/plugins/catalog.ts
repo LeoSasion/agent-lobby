@@ -69,6 +69,17 @@ async function readPackage(path: string): Promise<Buffer> {
 }
 
 export async function loadCatalog(filename?: string): Promise<ListedGame[]> {
+  return readCatalog(filename);
+}
+
+/** Check the manifest structure, but only execute the requested developer package. */
+export async function loadCatalogEntry(filename: string, id: string): Promise<ListedGame | undefined> {
+  checkId(id);
+  const [selected] = await readCatalog(filename, id);
+  return selected;
+}
+
+async function readCatalog(filename?: string, selected?: string): Promise<ListedGame[]> {
   const legacy = filename === undefined;
   const root = legacy ? "" : await realpath(dirname(resolve(filename)));
   const config: unknown = legacy
@@ -80,6 +91,7 @@ export async function loadCatalog(filename?: string): Promise<ListedGame[]> {
   const entries = config.games.map(value => entry(value, seen));
   const games: ListedGame[] = [];
   for (const { id, file, pin, sha256, records, warmup, display } of entries) {
+    if (selected !== undefined && selected !== id) continue;
     let plugin: GamePlugin;
     let rulesId: string;
     if (file === undefined) {

@@ -8,8 +8,8 @@ const reads = ["../", "../../node_modules/", "../../package.json"].map(path =>
   "--allow-fs-read=" + fileURLToPath(new URL(path, import.meta.url)));
 
 // Keep replay/inspection independent of live seats. Never queue unbounded work.
-const active = { run: 0, replay: 0, inspect: 0 };
-const capacity = { run: 8, replay: 2, inspect: 2 };
+const active = { run: 0, replay: 0, inspect: 0, verify: 0 };
+const capacity = { run: 8, replay: 2, inspect: 2, verify: 1 };
 const liveByGame = new Map<string, number>();
 export function hasRoom(id: string): boolean {
   return active.run < capacity.run && (liveByGame.get(id) ?? 0) < 4;
@@ -56,7 +56,7 @@ export function startJob(job: Job, update?: (message: Update) => void) {
   }
   child.once("exit", release);
   child.once("close", release); // Includes failed spawns without an exit status.
-  const lifetime = setTimeout(stop, key === "run" ? 30 * 60_000 : 20_000);
+  const lifetime = setTimeout(stop, key === "run" ? 30 * 60_000 : key === "verify" ? 60_000 : 20_000);
   // Allow a cold Node and WASM start. After the runner starts, missed
   // heartbeats interrupt a stalled match independently of the game's own timers.
   let watchdog = setTimeout(stop, 15_000);
@@ -89,10 +89,10 @@ export function startJob(job: Job, update?: (message: Update) => void) {
           if (!started) {
             started = true;
             clearTimeout(watchdog);
-            watchdog = setTimeout(stop, 5000);
+            watchdog = setTimeout(stop, key === "verify" ? 60_000 : 5000);
           } else watchdog.refresh();
           return;
-        case "inspected": case "done": case "replayed": return end(message);
+        case "inspected": case "verified": case "done": case "replayed": return end(message);
         default:
           // A bot-only game can emit events in successive microtasks without a timer tick.
           if (message.kind === "event") watchdog.refresh();

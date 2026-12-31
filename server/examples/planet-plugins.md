@@ -75,6 +75,34 @@ PORT=8788 npm start
 
 ## 第三方开发者
 
+### 创建和验收一个新游戏
+
+在 `server/` 下安装好依赖后运行以下命令。假定 `../my-relay` 尚不存在，父目录已经存在。
+
+```sh
+npm run create:game -- my_relay ../my-relay
+npm run check:games -- ../my-relay/games.json
+npm run verify:game -- ../my-relay/games.json my_relay --seed 42 --seats 2
+```
+
+第一条命令创建 `my_relay.mjs` 和一份只包含该游戏的开发清单。遇到现有目录、文件或软链接会停止。初始名称为 ID，作者为「待填写」。请在本地修改名称、作者、版本和游戏规则。开发清单不固定摘要，便于修改后立即复测。三条命令都不会编辑星球的正式清单。
+
+`check:games` 核对整份清单和基本接口。`verify:game` 检查清单结构后只加载并试跑指定的一个安装包，不开网络端口、不保存对局或排名。默认使用最少席位和种子 1。`--seed` 接收 0 到 4294967295 的整数，`--seats` 必须落在游戏的席位范围内。每种试跑都有独立进程，最长 60 秒。机器读取 JSON 时使用 `npm run --silent verify:game -- ...`。
+
+| 报告中的字段 | 如何理解 |
+| --- | --- |
+| `rules_id`、`seed`、`seats` | 确认复测使用了同一份文件、种子和席位数 |
+| `defaults` | 每个行动席位立即放弃提交，执行真实超时兜底逻辑，无需等待计时器 |
+| `bots` | 仅在有 `createBot` 时执行。机器人若依赖超时动作才能继续，会报告 `bot_did_not_submit` |
+| `actions`、`timeouts`、`events` | 已应用动作、超时兜底和总事件数 |
+| `views` | 在新建的规则环境中重放后，核对过的终局视角数量，包含每个席位和观众 |
+
+示例两种试跑分别应用 11 次、5 次动作，各核对 3 个视角。报告不列出私有手牌、事件负载或异常原文。若看到 `spectator_private_visible` 警告，请检查观众终局视图的 `private` 字段。该视图会直接发给观众，其中不应包含秘密。失败时命令以非零状态退出。`stage` 指出失败环节，`issue` 给出规则方法名或差异类型。比如 `timeoutAction` 表示兜底方法异常，`event_mismatch` 表示同样的动作序列无法复现语义事件内容或可见范围，`view_mismatch` 表示终局视图不一致。试跑只核对这些执行路径，还需单独测试参数化操作、中间局面和隐藏信息边界。
+
+开发者可把单文件规则包、版本号和 `rules_id` 末尾的 SHA-256 摘要交给站方。站方可以用自己的测试清单复验，决定是否将该条目放进本站清单。工具不会上传文件或自动上架。
+
+### 实现规则接口
+
 从 [star-race.mjs](star-race.mjs) 开始。默认导出符合 [GamePlugin](../src/plugins/types.ts) 的对象，包括 `apiVersion: 1`、版本、作者和 [GameModule](../src/games/types.ts)。规则和依赖打包为单个文件，不能依赖外部导入。无需将副本加入内置注册表。
 
 1. 提供稳定的 `game.meta.id`、显示名、席位范围和默认超时。ID 以小写字母开头，后续允许小写字母、数字、下划线和短横线，总长至多 64 个字符。

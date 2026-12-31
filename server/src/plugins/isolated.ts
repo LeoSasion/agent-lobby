@@ -1,3 +1,4 @@
+import type { Trial, TrialOptions } from "./verify-trial.ts";
 import { Match } from "../arena/match.ts";
 import type { MatchOptions, MatchResult, SeatDriver } from "../arena/match.ts";
 import type { GameModule } from "../games/types.ts";
@@ -49,6 +50,17 @@ export function canStartGame(game: GameModule<unknown>): boolean {
 }
 
 export function isInstalled(game: GameModule<unknown>): boolean { return packages.has(game); }
+
+export async function runTrial(game: GameModule<unknown>, trial: TrialOptions): Promise<Trial> {
+  const pkg = packages.get(game);
+  if (!pkg || !Number.isSafeInteger(trial.seats) || trial.seats < game.meta.minSeats || trial.seats > game.meta.maxSeats ||
+      !Number.isSafeInteger(trial.seed) || trial.seed < 0 || trial.seed > 0xffffffff) {
+    throw new Error("Invalid verification options");
+  }
+  const output = await startJob({ ...pkg, kind: "verify", trial }).promise;
+  if (output.kind !== "verified") unavailable();
+  return output.report;
+}
 
 export async function replayFrame(game: GameModule<unknown>, frame: Frame): Promise<AgentView> {
   const pkg = packages.get(game);

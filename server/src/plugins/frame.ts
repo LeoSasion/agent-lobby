@@ -21,14 +21,15 @@ export function buildFrame(game: GameModule<unknown>, frame: Frame): AgentView {
     if (e.seq > upto) break;
     if (e.type === "phase_started" || e.type === "vote_pk") anchor = e.seq;
   }
-  const submittedSeats = events
+  // After settlement, Match clears its submission buffer before final views.
+  const submittedSeats = terminal ? [] : events
     .filter(e => e.seq > anchor && e.seq <= upto && (e.type === "acted" || e.type === "timed_out"))
     .map(e => e.data.seat as number).filter(Number.isInteger);
   const scores = terminal ? game.scores(state) : null;
   const seats = (events.find(e => e.type === "match_started")?.data.seats as SeatId[] | undefined) ?? [];
   return composeAgentView({
     game, state, matchId, viewer, visible: visibleFrame(events, upto, viewer, finished),
-    finished: terminal, deadlineMs: null, submittedSeats,
+    finished: terminal, deadlineMs: null, submittedSeats: [...new Set(submittedSeats)],
     result: scores ? { scores, winners: winnersOf(scores), placements: placementsOf(game, state, seats, scores) } : null,
   });
 }

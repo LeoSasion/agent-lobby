@@ -1,3 +1,4 @@
+import type { Trial, TrialOptions } from "./verify-trial.ts";
 import type { AgentView, MatchEvent, Action, SeatId, SubmitOptions, SubmitResult, Viewer } from "../protocol.ts";
 import type { GameMeta } from "../games/types.ts";
 import type { MatchOptions, MatchResult } from "../arena/match.ts";
@@ -9,6 +10,7 @@ export type Seat = { seat: SeatId; name: string; bot?: number; webhook: boolean 
 export type Frame = { events: readonly MatchEvent[]; upto: number; viewer: Viewer; matchId: string; finished: boolean };
 export type Job = Package & (
   | { kind: "inspect" }
+  | { kind: "verify"; descriptor: Descriptor; trial: TrialOptions }
   | { kind: "replay"; descriptor: Descriptor; frame: Frame }
   | { kind: "run"; descriptor: Descriptor; seats: Seat[]; options: Omit<MatchOptions, "game" | "drivers"> }
 );
@@ -26,6 +28,7 @@ export type Final = {
 };
 export type Output =
   | { kind: "inspected"; descriptor: Descriptor }
+  | { kind: "verified"; report: Trial }
   | { kind: "replayed"; view: AgentView }
   | { kind: "done"; result: Final };
 export type Update =

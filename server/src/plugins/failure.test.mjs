@@ -122,3 +122,16 @@ test("valid finite scores retain their scale and are captured before the plugin 
   assert.equal(result.events.at(-1).type, "match_ended");
   assert.deepEqual(result.scores, { 1: -0.125, 2: 39 });
 });
+
+test("timeout and accepted move copies always use the same private audience", async () => {
+  let requests = 0;
+  const game = { ...race.game, actionVisibility: (_state, seat) => ++requests === 1 ? { seats: [seat] } : "all" };
+  const match = createMatch({ game, drivers: [1, 2].map(n => ({ name: String(n), async act() {} })) });
+  const result = await match.run();
+  const moves = result.events.filter(e => e.type === "acted" || e.type === "timed_out");
+  assert.equal(requests, moves.length / 2);
+  assert.deepEqual(moves[0].visibility, { seats: [1] });
+  assert.deepEqual(moves[0].visibility, moves[1].visibility);
+  const publicEvents = match.eventsFor("spectator");
+  assert.ok(!publicEvents.includes(moves[0]) && !publicEvents.includes(moves[1]));
+});
