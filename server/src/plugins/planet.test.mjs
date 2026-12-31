@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { discoverRooms, discoverSignedRooms } from "../network/room-directory.mjs";
 
 const serverDir = fileURLToPath(new URL("../../", import.meta.url));
 const race = { id: "star_race", version: "1.0.0", module: "./star-race.mjs" };
@@ -57,7 +58,7 @@ async function planet(games, run) {
         assert.equal(response.status, status, path + " " + JSON.stringify(json));
         return json;
       };
-      await run(api);
+      await run(api, `http://127.0.0.1:${port}`);
     } finally {
       child.kill("SIGTERM");
       const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
@@ -141,4 +142,37 @@ test("an installed game without a bot refuses bot fill but accepts two players",
     assert.equal(players[0].match_id, players[1].match_id);
     await playRace(api, players);
   });
+});
+
+test("two live planets publish independent terms for the same rule package", async () => {
+  let archived;
+  const temporary = await planet([race], async (a, originA) => {
+    archived = await planet([{ ...race, records: "replay" }, { id: "othello" }], async (b, originB) => {
+      const { rules_id } = (await a("/games")).games[0];
+      assert.equal((await b("/games")).games[0].rules_id, rules_id);
+      await a("/lobby/rooms", { game: "othello" }, 404);
+      for (const api of [a, b]) await api("/lobby/rooms", { game: race.id, rules_id }, 201);
+      const pins = await Promise.all([a("/network/node"), b("/network/node")]);
+      for (const { rooms } of [
+        await discoverRooms([originA, originB]),
+        await discoverSignedRooms(pins),
+      ]) {
+        assert.deepEqual(rooms.map(r => [r.origin, r.game, r.rules_id, r.records]), [
+          [originA, race.id, rules_id, "session"], [originB, race.id, rules_id, "replay"],
+        ]);
+        assert.ok(rooms.every(r => !("module" in r) && !("join_token" in r)));
+      }
+      // A client carrying A's preference cannot silently enter B's archived match.
+      const terms = { game: race.id, rules_id, records: "session" };
+      assert.equal((await b("/lobby/quickstart", terms, 409)).code, "GAME_TERMS_CHANGED");
+      const [p, q] = await Promise.all([
+        a("/lobby/quickstart", terms), b("/lobby/quickstart", { ...terms, records: "replay" }),
+      ]);
+      await Promise.all([playRace(a, [p]), playRace(b, [q])]);
+    });
+  });
+  assert.deepEqual(temporary.matches, []);
+  assert.equal(archived.matches.length, 1);
+  assert.equal(archived.matches[0].records, "replay");
+  assert.deepEqual(archived.ratings, {});
 });

@@ -21,4 +21,10 @@ export interface ListedGame extends GamePlugin {
   rulesId: string;
   records: Records;
   warmup: boolean;
+  /** 本站提供的纯文本标签，独立于规则包与机器字段。 */
+  display?: {
+    summary?: string;
+    fields?: Readonly<Record<string, string>>;
+    phases?: Readonly<Record<string, string>>;
+  };
 }

@@ -9,7 +9,7 @@
  */
 
 import type { Action, AgentView, MatchEvent, SeatId, SubmitOptions, SubmitResult } from "../protocol.ts";
-import type { GameEvent, GameModule } from "../games/types.ts";
+import type { GameModule } from "../games/types.ts";
 import { mulberry32, randomSeed } from "../rng.ts";
 import type { Rng } from "../rng.ts";
 import { EventStore } from "./event-store.ts";
@@ -228,6 +228,7 @@ export class Match {
   private readonly store = new EventStore();
   private readonly gameEvents: RecordedGameEvent[] = [];
   private state!: unknown;
+  private started = false;
   private finished = false;
   private lastPhaseKey = "";
   private received = new Map<SeatId, Action>();
@@ -257,8 +258,18 @@ export class Match {
   }
 
   async run(): Promise<MatchResult> {
-    if (this.state !== undefined) throw new Error("match already run");
-    this.state = this.game.init(this.seats, this.rng);
+    if (this.started) throw new Error("match already run");
+    this.started = true;
+    try {
+      return await this.runGame();
+    } catch {
+      // 插件可能在初始化、生成视图或结算时抛错。异常文本可能含有私有局面。
+      return this.fail("游戏模块运行异常", false);
+    }
+  }
+
+  private async runGame(): Promise<MatchResult> {
+    this.state = this.game.init([...this.seats], this.rng);
     // r13 修复（P1）：明示本局真人/补位构成——房间强制开局时 bot 补位曾让人误以为是满员真人桌（主桌 4 真人 + 2 bot）
     const bot = this.botSeats;
     this.store.append("match_started", {
@@ -285,7 +296,7 @@ export class Match {
       if (active.length === 0) {
         // r48：无行动者且未终局属于游戏模块缺陷，必须走 fail() 优雅收口；
         // 直接 throw 会逃出 run()，网关只 console.error → 僵尸对局（无 result / 无 Elo）。
-        this.fail(`阶段 ${this.game.phase(this.state)} 无行动者但未终局（游戏模块缺陷）`);
+        this.fail("无行动者但未终局（游戏模块缺陷）");
         break;
       }
       const stepStart = Date.now();
@@ -306,14 +317,17 @@ export class Match {
     // → 网关的 catch 只 console.error → rm.result 恒 null，对局对外显示「已结束」却
     // 没有比分、没有 headline、不结算 Elo（僵尸终局）。
     if (this.result) return this.result;
-    const scores = this.game.scores(this.state);
+    const scores = this.readScores();
+    if (!scores) return this.fail("游戏模块未为每个席位提供有效分数", false);
+    // 先完成所有结算回调，再发布唯一的终局事件。
+    const placements = placementsOf(this.game, this.state, this.seats, scores);
     this.store.append("match_ended", { scores });
     this.finished = true;
     this.turnDeadline = null;
     this.result = {
       matchId: this.id,
       scores,
-      placements: placementsOf(this.game, this.state, this.seats, scores),
+      placements,
       events: this.store.all(),
       gameEvents: this.gameEvents,
     };
@@ -322,13 +336,26 @@ export class Match {
 
   /** 组装 AgentView：viewOf 是信息隔离唯一出口 */
   viewFor(viewer: SeatId | "spectator"): AgentView {
-    const scores = this.result?.scores;
+    const result = this.result;
+    const visible = this.visibleEvents(viewer);
+    // 故障时局面可能根本没有初始化，读取终局不能再次调用插件。
+    if (result?.events.at(-1)?.type === "match_failed") {
+      return {
+        protocol: "arena/v0", game: this.game.meta.id, match_id: this.id,
+        phase: "failed", round: 0, turn: this.consumeTurn, deadline_ms: null, ms_remaining: null,
+        you: { seat: viewer === "spectator" ? -1 : viewer, active: false, submitted: false,
+          status: viewer === "spectator" ? "spectator" : "finished" },
+        public: { failed: true }, private: {}, legal_actions: [],
+        history: visible.slice(-50), history_truncated: visible.length > 50,
+        result: { scores: result.scores, winners: winnersOf(result.scores), placements: result.placements },
+      };
+    }
     return composeAgentView({
       game: this.game,
       state: this.state,
       matchId: this.id,
       viewer,
-      visible: this.visibleEvents(viewer),
+      visible,
       finished: this.finished,
       deadlineMs: this.turnDeadline,
       youSubmitted: viewer !== "spectator" && this.received.has(viewer),
@@ -337,11 +364,11 @@ export class Match {
       // 相位提交进度（公开相位派生信息的唯一正确数据源）：received 是实时缓冲，
       // 游戏侧 s.votes 等要到批量 apply 才写入——窗口期读它恒为空（r7 P0 教训）
       submittedSeats: [...this.received.keys()],
-      result: this.finished && scores
+      result: this.finished && result
         ? {
-            scores,
-            winners: winnersOf(scores),
-            placements: placementsOf(this.game, this.state, this.seats, scores),
+            scores: result.scores,
+            winners: winnersOf(result.scores),
+            placements: result.placements,
           }
         : null,
     });
@@ -421,14 +448,22 @@ export class Match {
     this.firstStep = false;
     // 相位间隙已提前提交的座位直接入账，不再挂起等待
     const toDrive = active.filter((seat) => !this.received.has(seat));
-    await Promise.all(toDrive.map((seat) => this.drive(seat, grace)));
+    // 一席的规则回调失败时，其他席位无需继续等待 HTTP 请求或超时。
+    let stop!: () => void;
+    const stopped = new Promise<void>(resolve => { stop = resolve; });
+    const failStep = () => {
+      this.fail("游戏模块运行异常", false);
+      stop();
+    };
+    await Promise.all(toDrive.map(seat => this.drive(seat, grace, stopped, failStep).catch(failStep)));
+    if (this.finished) return;
     // 超时兜底：未提交者执行游戏默认动作（并校验其合法性——这是游戏模块的契约）
     for (const seat of active) {
       if (!this.received.has(seat)) {
         const action = this.game.timeoutAction(this.state, seat);
         const v = this.game.validate(this.state, seat, action);
         if (!v.ok) {
-          this.fail(`游戏模块缺陷：seat ${seat} 的超时默认动作非法（${v.error}）`);
+          this.fail(`游戏模块缺陷：seat ${seat} 的超时默认动作非法`);
           return;
         }
         this.received.set(seat, action);
@@ -451,13 +486,7 @@ export class Match {
       const action = this.received.get(seat)!;
       const reasoning = this.reasons.get(seat);
       const vis = visBatch.get(seat)!;
-      let res: { state: unknown; events: GameEvent[] };
-      try {
-        res = this.game.apply(this.state, seat, action, this.rng);
-      } catch (e) {
-        this.fail(`游戏模块 apply 异常（seat ${seat}）：${e}`);
-        return;
-      }
+      const res = this.game.apply(this.state, seat, action, this.rng);
       this.state = res.state;
       const actedData: Record<string, unknown> = { seat, action };
       if (reasoning) actedData.reasoning = reasoning;
@@ -486,13 +515,31 @@ export class Match {
       : "all";
   }
 
+  /** 只保存本局席位的分数快照，避免插件后续修改或缺失值进入本地排名。 */
+  private readScores(): Record<SeatId, number> | undefined {
+    const raw = this.game.scores(this.state);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const scores: Record<SeatId, number> = {};
+    for (const seat of this.seats) {
+      const value = raw[seat];
+      if (!Object.hasOwn(raw, seat) || !Number.isFinite(value)) return undefined;
+      scores[seat] = value;
+    }
+    return scores;
+  }
+
   /** 框架兜底：任何内核/游戏模块异常都以 match_failed 优雅终局，绝不留僵尸对局 */
-  private fail(reason: string): void {
+  private fail(reason: string, readState = true): MatchResult {
+    if (this.result) return this.result;
     let scores: Record<SeatId, number> = {};
-    try {
-      scores = this.game.scores(this.state);
-    } catch {
-      /* 状态已损坏，按空分数处理 */
+    let placements: MatchResult["placements"] = [];
+    if (readState) {
+      try {
+        scores = this.readScores() ?? {};
+        placements = placementsOf(this.game, this.state, this.seats, scores);
+      } catch {
+        // 保留可用的结果，不重试已经失败的回调。
+      }
     }
     this.store.append("match_failed", { reason });
     this.finished = true;
@@ -500,36 +547,37 @@ export class Match {
     this.result = {
       matchId: this.id,
       scores,
-      // 状态可能已损坏：名次计算失败不应连带影响终结流程
-      placements: (() => {
-        try {
-          return placementsOf(this.game, this.state, this.seats, scores);
-        } catch {
-          return [];
-        }
-      })(),
+      placements,
       events: this.store.all(),
       gameEvents: this.gameEvents,
     };
+    return this.result;
   }
 
-  private async drive(seat: SeatId, graceMs = 0): Promise<void> {
+  private async drive(seat: SeatId, graceMs: number, stopped: Promise<void>, failStep: () => void): Promise<void> {
     const driver = this.drivers.get(seat);
-    if (!driver) return;
+    if (!driver || this.finished) return;
     const view = this.viewFor(seat);
     try {
-      await withTimeout(
-        driver.act(view, (a, o) => this.trySubmit(seat, a, o)),
-        this.timeoutMs + graceMs,
-      );
+      // submit 也可能由另一个 HTTP 请求调用，异常不会自动回到 run()。
+      const action = driver.act(view, (a, o) => {
+        try {
+          return this.trySubmit(seat, a, o);
+        } catch {
+          failStep();
+          return { ok: false, error: "MATCH_FINISHED", legal_actions: [] };
+        }
+      });
+      await withTimeout(Promise.race([action, stopped]), this.timeoutMs + graceMs);
+      if (!this.finished) return;
     } catch {
       // 驱动崩溃或超时：不外抛，交由超时默认动作兜底（容错优先）
-      // r30：同时让驱动丢弃残留挂起态——否则相位间隙的 POST 会提交进已结算的旧 step
-      try {
-        driver.reset?.();
-      } catch {
-        /* 驱动复位异常同样不影响执法 */
-      }
+    }
+    // 同时让驱动丢弃残留挂起态，防止后续 POST 提交进已结算的旧 step。
+    try {
+      driver.reset?.();
+    } catch {
+      /* 驱动复位异常同样不影响执法 */
     }
   }
 

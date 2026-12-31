@@ -1,0 +1,17 @@
+{
+  "games": [
+    {
+      "id": "star_race",
+      "module": "./star-race.mjs",
+      "version": "1.0.0",
+      "sha256": "041c61b3bbe8fa8bd7aeaf668a6130b1b896a8ced1abfd02413a89d8faf13906",
+      "records": "session",
+      "display": {
+        "summary": "两人轮流驾驶同一艘船，正好抵达第 11 格的一方获胜。推进后，下一手只能滑行。",
+        "phases": { "flight": "航行中" },
+        "fields": { "position": "当前位置", "finish": "终点", "cooling": "引擎冷却中", "pilot": "当前驾驶席", "winner": "获胜席位" }
+      }
+    },
+    { "id": "othello", "records": "replay" }
+  ]
+}

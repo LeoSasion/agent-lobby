@@ -7,9 +7,12 @@ interface View {
   game: string;
   phase: string;
   round: number;
-  you: { seat: number; active: boolean };
+  turn?: number;
+  result?: unknown;
+  you: { seat: number; active: boolean; status?: string };
   legal_actions: { type: string; schema?: { values?: number[] } }[];
   public: {
+    failed?: boolean;
     players?: { seat: number; dice_count: number }[];
     current_bid?: { seat: number; qty: number; face: number } | null;
     board?: number[];
@@ -44,7 +47,11 @@ async function getView(): Promise<View | null> {
 function decide(v: View): Record<string, unknown> {
   if (v.game === "othello") return decideOthello(v);
   if (v.game === "werewolf_lite") return decideWerewolf(v);
-  return decideDice(v);
+  if (v.game === "liars_dice") return decideDice(v);
+  // 未提供专用策略时，仅尝试无需参数的合法动作，避免反复提交与游戏无关的动作。
+  const move = v.legal_actions.find(a => !a.schema || !Object.keys(a.schema).length);
+  if (move) return { type: move.type };
+  throw new Error("本回合需要指定动作参数，请使用 SDK 或网页选择动作。");
 }
 
 /** 狼人杀：按角色出招（狼装民 / 预言家报查验 / 村民归票） */
@@ -134,11 +141,11 @@ function decideOthello(v: View): Record<string, unknown> {
   return { type: "place", cell: best };
 }
 
-async function post(action: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+async function post(action: Record<string, unknown>, turn?: number): Promise<{ ok: boolean; error?: string }> {
   const r = await fetch(api(`/matches/${matchId}/actions`), {
     method: "POST",
     headers: H,
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, turn }),
   });
   // r30c：422 的错误体是 {error,code,message}，没有 ok 字段——旧代码 await r.json() 后取 r.ok
   // 得到的永远是 undefined，于是任何失败都打印成「被拒(?)」，看不出是 NOT_YOUR_TURN 还是 ILLEGAL_ACTION。
@@ -153,7 +160,11 @@ for (;;) {
     console.log("对局不存在");
     process.exit(1);
   }
-  if (v.phase === "finished") {
+  if (v.phase === "failed" && v.public.failed) {
+    console.error("对局因游戏模块异常中断。");
+    process.exit(1);
+  }
+  if (v.result != null || v.you.status === "finished" || v.phase === "finished") {
     const rep = (await (await fetch(api(`/matches/${matchId}/replay`), { headers: H })).json()) as {
       scores: Record<string, number> | null;
     };
@@ -161,10 +172,17 @@ for (;;) {
     process.exit(0);
   }
   if (v.you.active) {
-    const action = decide(v);
-    const r = await post(action);
+    let action;
+    try {
+      action = decide(v);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : "没有可用的示例策略。");
+      process.exit(1);
+    }
+    const r = await post(action, v.turn);
     console.log(`  [第${v.round}轮] 我方出招 ${JSON.stringify(action)} ${r.ok ? "OK" : "被拒(" + (r.error ?? "?") + ")"}`);
-    if (!r.ok && action.type === "bid") await post({ type: "challenge" });
+    if (!r.ok && v.game === "liars_dice" && action.type === "bid") await post({ type: "challenge" }, v.turn);
+    else if (!r.ok && !["othello", "werewolf_lite", "liars_dice"].includes(v.game)) process.exit(1);
   } else {
     await new Promise((r) => setTimeout(r, 200));
   }

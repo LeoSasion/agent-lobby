@@ -52,8 +52,21 @@ export function validatePlugin(p: GamePlugin, id: string): void {
   check(p.createBot === undefined || typeof p.createBot === "function", id + " invalid createBot");
 }
 
+function displayOf(value: unknown, id: string): ListedGame["display"] {
+  if (value === undefined) return;
+  object(value, ["summary", "fields", "phases"], id + " display");
+  const text = (s: unknown) => typeof s === "string" && s.trim().length > 0;
+  check(value.summary === undefined || text(value.summary), id + " invalid summary");
+  for (const map of [value.fields, value.phases]) {
+    if (map === undefined) continue;
+    check(map && typeof map === "object" && !Array.isArray(map) && Object.values(map).every(text),
+      id + " invalid display labels");
+  }
+  return value as ListedGame["display"];
+}
+
 function entry(value: unknown, seen: Set<string>) {
-  object(value, ["id", "module", "version", "sha256", "warmup", "records"], "game");
+  object(value, ["id", "module", "version", "sha256", "warmup", "records", "display"], "game");
   const { id, module: file, version: pin, sha256, warmup = false, records = "session" } = value;
   checkId(id);
   check(!seen.has(id), "duplicate id " + id);
@@ -71,7 +84,7 @@ function entry(value: unknown, seen: Set<string>) {
     check(sha256 === undefined || (typeof sha256 === "string" && /^[0-9a-f]{64}$/.test(sha256)),
       id + " invalid sha256");
   }
-  return { id, file, pin, sha256, warmup, records: records as Records };
+  return { id, file, pin, sha256, warmup, records: records as Records, display: displayOf(value.display, id) };
 }
 
 /** Only the local operator selects executable code. These are trusted Node modules, not a sandbox. */
@@ -86,7 +99,7 @@ export async function loadCatalog(filename?: string): Promise<ListedGame[]> {
   const seen = new Set<string>();
   const entries = config.games.map(value => entry(value, seen));
   const games: ListedGame[] = [];
-  for (const { id, file, pin, sha256, records, warmup } of entries) {
+  for (const { id, file, pin, sha256, records, warmup, display } of entries) {
     let plugin: GamePlugin;
     let rulesId: string;
     if (file === undefined) {
@@ -115,7 +128,7 @@ export async function loadCatalog(filename?: string): Promise<ListedGame[]> {
       rulesId = id + "@" + pin + ":" + digest;
     }
     check(!warmup || plugin.createBot, id + " warmup needs createBot");
-    games.push({ ...plugin, source: file === undefined ? "builtin" : "installed", rulesId, records, warmup });
+    games.push({ ...plugin, source: file === undefined ? "builtin" : "installed", rulesId, records, warmup, display });
   }
   return games;
 }

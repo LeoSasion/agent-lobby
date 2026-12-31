@@ -503,7 +503,7 @@ try {
   ucRenderError11 = e instanceof Error ? e.message : String(e);
 }
 check("卧底渲染器可执行且不依赖狼人杀局部变量", ucRenderError11 === "", ucRenderError11 || "真实函数执行通过");
-const evStart11 = html11.indexOf("function evText");
+const evStart11 = html11.indexOf("function pluginEvent");
 const evEnd11 = html11.indexOf("\nfunction evClass", evStart11);
 const evSource11 = html11.slice(evStart11, evEnd11);
 const caseLabels11 = [...evSource11.matchAll(/case\s+"([^"]+)"/g)].map((m) => m[1]);
@@ -512,19 +512,21 @@ check("事件文案 case 不重名（同名事件须在分支内分流）", dupl
 let evTextError11 = "";
 try {
   const makeEvText = new Function(
-    "GAME_NAMES", "esc", "phaseName", "ACT_NAME", "HOLDEM_ACT", "cellName", "cardTxt", "numMap",
+    "GAME_NAMES", "esc", "phaseName", "ACT_NAME", "HOLDEM_ACT", "cellName", "cardTxt", "numMap", "GAME_META",
     `${evSource11}; return evText;`,
   );
-  const evText = makeEvText({}, String, String, {}, {}, (c: number) => "ABCDEFGH"[c % 8] + (Math.floor(c / 8) + 1), String, String);
+  const evText = makeEvText({}, String, String, {}, {}, (c: number) => "ABCDEFGH"[c % 8] + (Math.floor(c / 8) + 1), String, String, { othello: {} });
   const samples = [
     evText({ type: "cards_dealt", data: { seat: 2 } }),
     evText({ type: "cards_dealt", data: { round: 2, cards: ["As", "9h"] } }),
-    evText({ type: "placed", data: { seat: 1, cell: 0, flipped: [1] } }),
+    evText({ type: "placed", data: { seat: 1, cell: 0, flipped: [1] } }, "othello"),
     evText({ type: "placed", data: { seat: 1, r: 0, c: 0, n: 1, color: "black" } }),
     evText({ type: "game_won", data: { winner: 2, lines: 11, rhyme: "月" } }),
     evText({ type: "game_won", data: { winner: "draw", ply: 200 } }),
     evText({ type: "round_resolved", data: { round: 1, lot: "瓷瓶", bids: { 1: 10, 2: 20 }, winner: 2, price: 20 } }),
+    evText({ type: "placed", data: { cargo: "船锚" } }, "star_race"),
   ] as string[];
+  if (!samples[7].includes("船锚") || samples[7].includes("落子")) throw new Error("插件同名事件误用了内置棋类模板");
   if (samples.some((x) => x.includes("undefined"))) throw new Error(samples.join(" | "));
   if (!samples[2].includes("A1") || !samples[3].includes("A1")) throw new Error("落子坐标渲染错误");
   if (!samples[4].includes("共念 11 句")) throw new Error("飞花令终局文案丢失");
@@ -532,7 +534,7 @@ try {
 } catch (e) {
   evTextError11 = e instanceof Error ? e.message : String(e);
 }
-check("同名事件、棋类终局与拍卖文案各自正确", evTextError11 === "", evTextError11 || "7 个事件样本通过");
+check("同名事件、棋类终局与拍卖文案各自正确", evTextError11 === "", evTextError11 || "8 个事件样本通过");
 
 console.log("\n[12] 推理展示边界：观众/作者可读，其他席位赛中脱敏；前端默认折叠");
 const actedEv12 = {

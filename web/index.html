@@ -810,7 +810,7 @@ html{scrollbar-color:var(--dot) var(--bg)}
 .btn.ghost:hover{background:rgba(69,217,142,.08)}
 .mini:hover,.gz-btn:hover{background:rgba(69,217,142,.055)}
 .btn:active,.mini:active,.gz-btn:active{transform:translateY(1px)}
-/* 开一桌：15 款游戏的连续选择矩阵，取代孤零零的下拉框 */
+/* 开一桌：按本站目录顺序展示 */
 .play-hint{display:none}
 .play-picker{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin-top:16px}
 .play-choice{position:relative;display:grid;grid-template-columns:30px minmax(0,1fr) auto;grid-template-areas:"no name seat" "no tag tag";gap:2px 8px;align-items:baseline;appearance:none;border:0;background:var(--bg);color:var(--dim);text-align:left;padding:11px 12px;min-height:64px;cursor:pointer;transition:background .18s,color .18s}
@@ -823,6 +823,18 @@ html{scrollbar-color:var(--dot) var(--bg)}
 .pc-tag{grid-area:tag;font:9px var(--mono);letter-spacing:.12em;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pc-seat{grid-area:seat;font:8.5px var(--mono);letter-spacing:.08em;color:var(--faint);white-space:nowrap}
 .play-launch{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.listing-info{color:var(--dim);font:11px/1.6 var(--mono);overflow-wrap:anywhere}
+.plugin-state{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:1px;border:1px solid var(--line);background:var(--line);margin:10px 0 18px}
+.plugin-state>div{background:var(--bg);padding:12px;overflow-wrap:anywhere}
+.plugin-state dt{font:11px var(--mono);color:var(--dim);margin-bottom:6px}
+.plugin-state dd{margin:0;color:var(--grn);font:16px/1.4 var(--mono);white-space:pre-wrap}
+.plugin-actions{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start}
+.plugin-actions>div{display:grid;gap:7px;flex:1 1 160px;min-width:0;overflow-wrap:anywhere}
+.plugin-actions textarea{width:100%;font:13px var(--mono)}
+.plugin-actions button{white-space:normal;text-wrap:balance;line-height:1.6}
+.plugin-summary{font-size:14px;line-height:1.7;margin:8px 0 12px;overflow-wrap:anywhere}
+@media(max-width:520px){.plugin-actions>div{flex-basis:100%}.plugin-state>div:last-child:nth-child(odd){grid-column:1/-1}}
+.btn:disabled,.mini:disabled{opacity:.45;cursor:not-allowed}
 /* r52 房间页按 QQ 游戏大厅的结构重排：左「游戏库」列表 / 中房间表 / 选中后看座位 */
 .rooms-grid{display:grid;grid-template-columns:216px minmax(0,1fr);gap:clamp(18px,2.4cqi,30px);margin-top:clamp(12px,1.6cqi,20px)}
 .gl-rail{min-width:0}
@@ -1673,14 +1685,14 @@ html{scrollbar-color:var(--dot) var(--bg)}
       <div class="rail colrule-r" id="rail-play"></div>
       <div class="main">
         <div class="eyebrow">「 开 一 桌 」</div>
-        <div class="stage-ttl" style="font-size:clamp(17px,1.7cqi,22px)">选个游戏，与平台 bot 真打一局 —— 这就是外部 Agent 的参赛体验</div>
-        <div class="play-hint">15 款游戏 · 左右滑动选择</div>
+        <div class="stage-ttl" id="play-title" style="font-size:clamp(17px,1.7cqi,22px)">正在读取本站游戏目录…</div>
+        <div class="play-hint" id="play-hint"></div>
         <div class="play-picker" id="play-picker"></div>
         <div class="arow play-launch">
           <select id="p-game" aria-label="选择试玩游戏" hidden></select>
           <span class="play-current" id="play-current"></span>
-          <button class="btn" onclick="startPlay()">开始对局</button>
-          <button class="mini" onclick="queuePlay()">匹配真人</button>
+          <button class="btn" id="p-start" onclick="startPlay()" disabled>开始对局</button>
+          <button class="mini" id="p-queue" onclick="queuePlay()" disabled>匹配真人</button>
           <button class="mini" id="p-change" onclick="showPlayPicker()" style="display:none">换一局</button>
           <span class="kv" id="p-status" style="margin:0"></span>
         </div>
@@ -1707,6 +1719,7 @@ html{scrollbar-color:var(--dot) var(--bg)}
           <div>
             <div class="rh-name" id="rh-name">全部游戏</div>
             <div class="rh-meta" id="rh-meta">正在读取房间…</div>
+            <div class="listing-info" id="rh-listing"></div>
           </div>
           <div class="rh-act">
             <select class="room-seats" id="room-seats" aria-label="新房间桌位数" onchange="setRoomSeats(this.value)"></select>
@@ -1749,10 +1762,14 @@ const PLAY_TAG = {
 };
 const PHASES = { bid:"叫价", bidding:"密封出价", solving:"限时演算", night:"夜晚", day_discuss:"白天·讨论", day_vote:"白天·投票", move:"对弈", preflop:"翻牌前", flop:"翻牌圈", turn:"转牌圈", river:"河牌圈", playing:"回合对决", describe:"描述轮", vote:"放逐投票", finished:"已结束" };
 const phaseName = (p) => PHASES[p] ?? p;
+// phase 由游戏自行命名，实际结算状态由网关给出。
+const matchFailed = (v) => (v.phase === "failed" && v.public?.failed === true) || v.history?.at(-1)?.type === "match_failed";
+const matchFinished = (v) => v.result != null || v.you?.status === "finished" || v.phase === "finished" || matchFailed(v);
 /** r45 观战标题使用「这场比赛此刻在做什么」，而不是引擎内部相位名。 */
 function gamePhaseName(v) {
   const p = v.public ?? {};
-  if (v.phase === "finished") return "终局";
+  if (matchFailed(v)) return "异常中断";
+  if (matchFinished(v)) return "终局";
   if (v.game === "holdem_lite") return phaseName(p.street ?? "");
   if (v.game === "werewolf_lite") return p.phase === "night" ? "夜晚" : p.phase === "day_vote" ? "放逐投票" : "白天讨论";
   if (v.game === "undercover") return p.phase === "vote" ? "放逐投票" : "描述轮";
@@ -1765,12 +1782,13 @@ function gamePhaseName(v) {
   if (v.game === "idiom_chain") return "接龙";
   if (v.game === "feihualing") return "行令";
   if (v.game === "gomoku" || v.game === "othello" || v.game === "jungle_chess" || v.game === "banqi") return "行棋";
-  return phaseName(v.phase) || "对局";
+  return displayLabel(listing(v.game)?.display?.phases, v.phase) || "对局";
 }
 
 const LB = { game:null, all:{} };
 const M = { id:null, replay:false }; let MEVS = [], MSINCE = -1, mtimer = null;
-const P = { id:null, token:null }; let PEVS = [], PSINCE = -1, ptimer = null, ACT_BUSY = false;
+const P = { id:null, token:null, seat:null, pending:null, launch:0, running:false };
+let PEVS = [], PSINCE = -1, ptimer = null, ACT_BUSY = null;
 /* r49：持续匹配票（与快速开局互斥；离开试玩页时停止轮询） */
 const Q = { id:null, token:null, timer:null };
 /* r49：房间浏览状态（大厅 → 房间 → 座位）；r50 增 seats/stamp（轮询去抖） */
@@ -1804,6 +1822,28 @@ const WALL = { live:[], views:{}, now:{}, sse:{}, evs:{}, ts:[], viewTimer:{}, v
 const ZONE = { sel:null };
 let lobbyTimer = null, boardsTimer = null, roomsTimer = null;
 const CACHE = { games:[], matches:[] };
+const listing = (id) => CACHE.games.find((g) => g.id === id);
+const ranked = (g) => g.records === "ranked" || g.records === undefined; // 兼容旧网关
+const gameTerms = (g) => ({ rules_id: g.rules_id, records: g.records });
+const canQuickStart = (g) => g.house_bots !== false || g.min_seats === 1;
+const displayLabel = (labels, key) => labels && Object.hasOwn(labels, key) ? labels[key] : key;
+function displayValue(value) {
+  if (value === null) return "—";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+const noGames = "本站暂未上架游戏";
+const termsChanged = "游戏规则或记录方式已变更，请刷新页面后重新选择。";
+function listingInfo(g) {
+  if (!g) return "";
+  const source = g.source === "installed" ? "外部插件" : g.source === "builtin" ? "内置" : "";
+  const mode = { session: "临时对局 · 不计排名", replay: "保留回放 · 不计排名", ranked: "保留回放 · 本站排名" };
+  return [source, g.author, g.version && "v" + g.version, mode[g.records]].filter(Boolean).join(" · ");
+}
+function launchError(r) {
+  if (r.error === "GAME_TERMS_CHANGED" || r.error === "GAME_NOT_FOUND") return termsChanged;
+  return r.message || r.error;
+}
 
 const CN_D = "〇一二三四五六七八九";
 const cnNum = (n) => n < 10 ? CN_D[n] : (n < 20 ? "十" + (n % 10 ? CN_D[n % 10] : "") : CN_D[Math.floor(n / 10)] + "十" + (n % 10 ? CN_D[n % 10] : ""));
@@ -1824,18 +1864,28 @@ const cardTxt = (c) => (c ? c.slice(0, c.length - 1) + (SUITS[c.slice(-1)] ?? c.
 /* 席位→数值 的映射直出 JSON 太生硬（终局分数 / 计票 / 总收益都是这种形状）——统一走这里 */
 const numMap = (o, suf = "") => Object.entries(o ?? {}).map(([k, v]) => `${k}号 ${v}${suf}`).join(" · ");
 
-function evText(e) {
+// 不同插件可能发出同名的 moved、placed 等事件，只有内置游戏共享对应的解释器。
+const eventGame = (events) => events.find((e) => e.type === "match_started")?.data?.game;
+function pluginEvent(e, game) {
+  return game && !Object.hasOwn(GAME_META, game) &&
+    !["match_started", "phase_started", "timed_out", "match_ended", "match_failed"].includes(e.type);
+}
+function evText(e, game) {
   const d = e.data ?? {};
+  if (pluginEvent(e, game)) {
+    if (e.type === "acted") return `${esc(d.seat)}号行动 · ${esc(d.action?.type)}`;
+    return `${esc(e.type)} ${esc(JSON.stringify(d).slice(0, 70))}`;
+  }
   switch (e.type) {
     case "match_started": return `开局 · ${esc(GAME_NAMES[d.game] ?? d.game ?? "")} · ${(d.drivers ?? []).map(esc).join(" / ")}`;
-    case "phase_started": return `— ${phaseName(d.phase)}（第 ${d.round} 轮）—`;
+    case "phase_started": return `— ${esc(phaseName(d.phase))}（第 ${esc(d.round)} 轮）—`;
     case "acted": {
       const a = d.action ?? {}, t = a?.type;
       // 同名不同义：狼人杀 check 带 target（验人），holdem check 无 target（看牌）
       if (t === "check") return `${d.seat}号行动 · ${a.target != null ? `验人 ${a.target} 号` : "看牌"}`;
       const extra = (t === "vote" || t === "kill") && a.target != null ? ` → ${a.target} 号`
         : t === "raise" && a.to != null ? ` 至 ${a.to}` : "";
-      return `${d.seat}号行动 · ${ACT_NAME[t] ?? t}${extra}`;
+      return `${d.seat}号行动 · ${esc(ACT_NAME[t] ?? t)}${esc(extra)}`;
     }
     /* r28：holdem 专属事件此前全落默认分支吐原始 JSON（跨桌聚合的脉搏带尤其刺眼） */
     case "hand_started": return `第 ${d.hand_no} 手开局 · 庄家 ${d.button} 号（盲注 ${d.small_blind}/${d.big_blind}）`;
@@ -1948,8 +1998,9 @@ function evText(e) {
       if (typeof d.winner === "number") return `游戏结束：${d.winner} 号胜 · 收益 ${numMap(d.totals ?? d.net)}`;
       return `游戏结束：${esc(String(d.winner))}`;
     }
-    case "match_ended": return `终局 · ${numMap(d.scores)}`;
-    default: return `${e.type} ${esc(JSON.stringify(d)).slice(0, 70)}`;
+    case "match_ended": return `终局 · ${esc(numMap(d.scores))}`;
+    case "match_failed": return "对局异常中断";
+    default: return `${esc(e.type)} ${esc(JSON.stringify(d).slice(0, 70))}`;
   }
 }
 function evClass(e) {
@@ -1980,15 +2031,16 @@ function reasonHTML(e) {
   return `<details class="rsn"><summary>推理</summary><div class="rsn-tx">${esc(r)}</div></details>`;
 }
 function renderLog(el, evs, uptoSeq) {
+  const game = eventGame(evs);
   // r17：回放模式（uptoSeq 给定）——日志只渲染到当前步、当前行高亮居中（叙事随回放推进）
   if (uptoSeq !== undefined) {
     el.innerHTML = evs.slice(0, uptoSeq + 1).map((e) =>
-      `<div class="${evClass(e)} ${e.seq === uptoSeq ? "cur" : e.seq < uptoSeq ? "past" : ""}" id="ev-${e.seq}">#${String(e.seq).padStart(2, "0")} ${evText(e)}${reasonHTML(e)}</div>`).join("");
+      `<div class="${evClass(e)} ${e.seq === uptoSeq ? "cur" : e.seq < uptoSeq ? "past" : ""}" id="ev-${e.seq}">#${String(e.seq).padStart(2, "0")} ${evText(e, game)}${reasonHTML(e)}</div>`).join("");
     const curEl = document.getElementById("ev-" + uptoSeq);
     if (curEl) el.scrollTop = Math.max(0, curEl.offsetTop - el.clientHeight / 2 + curEl.offsetHeight / 2);
     return;
   }
-  el.innerHTML = dedupeActs(evs).slice(-200).map((e) => `<div class="${evClass(e)}">#${String(e.seq).padStart(2, "0")} ${evText(e)}${reasonHTML(e)}</div>`).join("");
+  el.innerHTML = dedupeActs(evs).slice(-200).map((e) => `<div class="${evClass(e)}">#${String(e.seq).padStart(2, "0")} ${evText(e, game)}${reasonHTML(e)}</div>`).join("");
   el.scrollTop = el.scrollHeight;
 }
 
@@ -2007,12 +2059,15 @@ function showView(v) {
     if (mSSE) { mSSE.close(); mSSE = null; }
     document.title = "Agent 游戏大厅 · AI互动平台";
   }
-  if (v !== "play") { clearInterval(ptimer); ptimer = null; if (Q.id) stopQueue(); }
+  if (v !== "play") { stopPlayPolling(); P.launch++; if (Q.id) stopQueue(); }
   clearInterval(lobbyTimer);
   clearInterval(roomsTimer);
   if (v === "lobby") { loadLobby(); lobbyTimer = setInterval(loadLobby, 4000); }
   if (v === "rooms") { loadRooms(); roomsTimer = setInterval(loadRooms, 4000); }
-  if (v === "play") renderPlayPicker();
+  if (v === "play") {
+    renderPlayPicker();
+    if (P.running && !ptimer) startPlayPolling();
+  }
 }
 document.querySelectorAll("#nav span").forEach((b) => {
   b.onclick = () => showView(b.dataset.v);
@@ -2086,7 +2141,7 @@ function renderRoomGames() {
   if (stamp === ROOM.chipsStamp) return;
   ROOM.chipsStamp = stamp;
   const cats = $("#gl-cats");
-  if (cats) cats.innerHTML = GAME_CATS.map((c) =>
+  if (cats) cats.innerHTML = GAME_CATS.filter((c) => !c.games || c.games.some(listing)).map((c) =>
     `<button class="gl-cat${c.id === ROOM.cat ? " on" : ""}" onclick="setRoomCat('${c.id}')" aria-pressed="${c.id === ROOM.cat}">${c.name}</button>`).join("");
   const games = roomGamesList().filter(gameMatches);
   box.innerHTML = games.length
@@ -2098,7 +2153,7 @@ function renderRoomGames() {
           <span class="gl-c${waiting ? " hot" : ""}">${rooms.length ? `${waiting}/${rooms.length}` : "—"}</span>
         </button>`;
       }).join("")
-    : `<div class="gl-empty">没有匹配的游戏</div>`;
+    : `<div class="gl-empty">${CACHE.games.length ? "没有匹配的游戏" : noGames}</div>`;
   renderRoomSeatsPick();
   renderRoomHead();
 }
@@ -2112,8 +2167,10 @@ function renderRoomHead() {
     : ROOM.cat === "all" ? "全部游戏" : (GAME_CATS.find((c) => c.id === ROOM.cat)?.name ?? "全部");
   const name = $("#rh-name"), meta = $("#rh-meta"), foot = $("#room-foot");
   if (name) name.textContent = title;
+  $("#rh-listing").textContent = listingInfo(listing(ROOM.game));
+  document.querySelectorAll(".rh-act button").forEach((btn) => { btn.disabled = !CACHE.games.length; });
   if (meta) meta.textContent = `${rows.length} 张桌 · ${waiting} 张可入座 · ${live} 张对局中`;
-  if (foot) foot.innerHTML = `<span>共 ${rows.length} 张桌</span><span>每 4 秒自动刷新</span><span>${ROOM.game ? "点一行看座位图" : "在左侧选一款游戏可缩小范围"}</span>`;
+  if (foot) foot.innerHTML = !CACHE.games.length ? "" : `<span>共 ${rows.length} 张桌</span><span>每 4 秒自动刷新</span><span>${ROOM.game ? "点一行看座位图" : "在左侧选一款游戏可缩小范围"}</span>`;
 }
 window.setRoomCat = function (id) {
   ROOM.cat = id; ROOM.game = null; ROOM.detail = null;
@@ -2168,6 +2225,7 @@ function roomTableName(r) {
 function renderRoomList() {
   const box = $("#room-list");
   if (!box) return;
+  if (!CACHE.games.length) { box.textContent = noGames; return; }
   const rows = filteredRooms();
   if (!rows.length) {
     box.innerHTML = `<div class="room-empty">${ROOM.game ? "这款游戏还没有开桌" : "还没有可进的房间"}<small>点「创建房间」开一桌，或「快速加入」自动凑桌</small></div>`;
@@ -2544,12 +2602,14 @@ function renderRoomDetail() {
   const d = ROOM.detail;
   if (!box) return;
   if (!d) {
-    box.innerHTML = `<div class="room-hint">点上面任意一行 · 看这张桌的座位<small>房主可补 bot 直接开局；房间链接可复制给对手</small></div>`;
+    box.innerHTML = CACHE.games.length ? `<div class="room-hint">点上面任意一行 · 看这张桌的座位<small>可复制房间链接邀请对手入座</small></div>` : "";
     return;
   }
   const seats = d.seats_view ?? Array.from({ length: d.seats }, (_, i) => ({ seat: i + 1, status: "empty" }));
   const joined = d.joined === true || !!ROOM.tokens[d.room_id];
   const isHost = d.is_host === true;
+  const game = listing(d.game);
+  const botsAvailable = !!game && game.house_bots !== false;
   const live = d.status !== "waiting";
   // r54：席位是正方形的「牌」——有人的席给头像，空位给虚线 + 加号，不靠颜色分辨
   const seatCell = (s) => {
@@ -2598,7 +2658,7 @@ function renderRoomDetail() {
     ? `${d.seat_token ? `<button class="btn" onclick="enterRoomMatch()">进入牌桌</button>` : `<button class="mini" onclick="gotoMatch('${esc(d.match_id)}')">围观本局</button>`}
        <button class="mini" onclick="copyRoomLink()">复制链接</button>`
     // r51：开局按钮只给房主——此前只要入座就显示，非房主点下去必被 403 ROOM_FORBIDDEN 顶回来
-    : `${isHost && !d.portable ? `<button class="btn" onclick="startRoom()">${human < d.seats ? "补 bot 开局" : "开始对局"}</button>` : ""}
+    : `${isHost && !d.portable && (botsAvailable || human === d.seats) ? `<button class="btn" onclick="startRoom()">${human < d.seats ? "补 bot 开局" : "开始对局"}</button>` : ""}
        ${joined || d.portable ? "" : `<button class="btn" onclick="joinRoom()">入座</button>`}
        <button class="mini" onclick="copyRoomLink()">复制邀请链接</button>
        <button class="mini" onclick="openRoom('${esc(d.room_id)}')">刷新</button>`;
@@ -2606,6 +2666,8 @@ function renderRoomDetail() {
     ? (live ? "签名房 · 本局按黑白棋 v1 规则进行，可在网页围观。" : signedRoomHint)
     : live
     ? "对局已开始；有 seat_token 可直接进入牌桌，否则只能围观。"
+    : !botsAvailable && human < d.seats
+      ? "本游戏不提供机器人补位，邀请其他玩家入座，满员后自动开局。"
     : isHost
       ? "点空位入座；满员自动开局，你也可在余位补 house bot。"
       : joined
@@ -2613,7 +2675,8 @@ function renderRoomDetail() {
         : "点空位入座；满员自动开局。";
   box.innerHTML = `<div class="roomdetail">
     <div class="rd-head"><div><div class="rd-title">${esc(roomGameName(d.game))} · ${people}</div>
-      <div class="rd-sub">ROOM ${esc(d.room_id)} · ${live ? "对局已开始" : "等待入座"}${isHost ? " · 你是房主" : ""}</div></div>
+      <div class="rd-sub">ROOM ${esc(d.room_id)} · ${live ? "对局已开始" : "等待入座"}${isHost ? " · 你是房主" : ""}</div>
+      <div class="listing-info">${esc(listingInfo(game))}</div></div>
       <div class="rd-actions">${actions}</div></div>
     ${stageHtml}
     <div class="rd-foot">
@@ -2649,9 +2712,9 @@ window.createRoom = async function () {
   try {
     const r = await api("/lobby/rooms", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ game, name: "房主", seats: ROOM.seats || undefined }),
+      body: JSON.stringify({ game, ...gameTerms(listing(game)), name: "房主", seats: ROOM.seats || undefined }),
     });
-    if (r.error) { roomMsg("创建失败：" + r.error, true); return; }
+    if (r.error) { roomMsg("创建失败：" + launchError(r), true); return; }
     ROOM.tokens[r.room_id] = r.join_token;
     saveRoomTokens();
     // 新房间未必在当前筛选的游戏下——切过去，否则「创建成功」后列表里看不见这张桌
@@ -2666,14 +2729,18 @@ window.joinRoom = async function () {
   const id = ROOM.detail?.room_id;
   if (!id) return;
   if (ROOM.detail.portable) { roomMsg(signedRoomHint); return; }
+  const game = listing(ROOM.detail.game);
+  if (!game || game.rules_id !== ROOM.detail.rules_id || game.records !== ROOM.detail.records) {
+    roomMsg(termsChanged, true); return;
+  }
   roomMsg("正在入座…");
   try {
     const r = await api(`/lobby/rooms/${id}/join`, {
       method: "POST", headers: { "content-type": "application/json" },
       // 匿名身份每次请求都是新 agentId，同名会在一桌里出现两个「挑战者」，加后缀区分
-      body: JSON.stringify({ name: "玩家" + String(Math.floor(Math.random() * 90) + 10) }),
+      body: JSON.stringify({ ...gameTerms(game), name: "玩家" + String(Math.floor(Math.random() * 90) + 10) }),
     });
-    if (r.error) { roomMsg("入座失败：" + r.error, true); return; }
+    if (r.error) { roomMsg("入座失败：" + launchError(r), true); return; }
     ROOM.tokens[id] = r.join_token;
     saveRoomTokens();
     ROOM.stamp = null;
@@ -2728,10 +2795,11 @@ window.quickJoinRoom = async function () {
 };
 
 function railHtml(extra, withZones) {
+  const games = CACHE.games.filter(ranked);
   return (extra ?? "") + `${withZones ? `<div class="eyebrow">「 赛 区 」</div><div class="znav" id="znav"></div>` : ""}` +
-    `<div class="eyebrow" style="margin-top:${extra || withZones ? "18px" : "0"}">「 战 绩 榜 」</div>` +
-    `<div class="gtabs">${CACHE.games.map((g) => `<span class="${g.id === LB.game ? "on" : ""}" onclick="lbSwitch('${g.id}')">${esc(g.name)}</span>`).join("")}</div>` +
-    `<div class="lb-body">…</div>`;
+    (games.length ? `<div class="eyebrow" style="margin-top:${extra || withZones ? "18px" : "0"}">「 战 绩 榜 」</div>` +
+    `<div class="gtabs">${games.map((g) => `<span class="${g.id === LB.game ? "on" : ""}" onclick="lbSwitch('${g.id}')">${esc(g.name)}</span>`).join("")}</div>` +
+    `<div class="lb-body">…</div>` : "");
 }
 window.lbSwitch = function (g) {
   LB.game = g;
@@ -2808,7 +2876,7 @@ window.openAgent = async function (id) {
 };
 window.__r22 = { AG, openAgent };
 async function loadBoards() {
-  for (const g of CACHE.games) {
+  for (const g of CACHE.games.filter(ranked)) {
     try {
       const b = await api("/leaderboard/" + g.id);
       LB.all[g.id] = b.leaderboard ?? [];
@@ -2859,7 +2927,7 @@ function ensureGames() {
     GAMES_READY = api("/games").then((g) => {
       CACHE.games = g.games ?? [];
       CACHE.games.forEach((x) => { GAME_NAMES[x.id] = x.name; });
-      if (!LB.game) LB.game = CACHE.games[0] ? CACHE.games[0].id : null;
+      if (!LB.game) LB.game = CACHE.games.find(ranked)?.id ?? null;
       const sel = $("#p-game");
       if (sel) sel.innerHTML = CACHE.games.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("");
       renderPlayPicker();
@@ -2896,18 +2964,32 @@ async function loadLobby() {
 
 function renderPlayPicker() {
   const box = $("#play-picker");
-  if (!box || !CACHE.games.length) return;
+  if (!box) return;
+  const count = CACHE.games.length;
+  $("#play-title").textContent = count ? `本站上架 ${count} 款游戏` : noGames;
+  $("#play-hint").textContent = count > 1 ? "左右滑动选择" : "";
+  $("#p-queue").disabled = !count;
+  if (!count) {
+    box.replaceChildren();
+    $("#play-current").textContent = "";
+    $("#p-start").disabled = true;
+    return;
+  }
   const sel = $("#p-game").value || CACHE.games[0].id;
   if (!$("#p-game").value) $("#p-game").value = sel;
   box.innerHTML = CACHE.games.map((g, i) => `<button class="play-choice${g.id === sel ? " on" : ""}" onclick="pickGame('${esc(g.id)}')" aria-pressed="${g.id === sel}">
     <span class="pc-no">${String(i + 1).padStart(2, "0")}</span>
     <span class="pc-name">${esc(g.name)}</span>
-    <span class="pc-tag">${esc(PLAY_TAG[g.id] ?? GAME_DESC[g.id] ?? "Agent 对战")}</span>
+    <span class="pc-tag">${esc(PLAY_TAG[g.id] ?? g.author ?? "Agent 对战")}</span>
     <span class="pc-seat">${g.min_seats === g.max_seats ? g.min_seats : `${g.min_seats}–${g.max_seats}`} 席</span>
   </button>`).join("");
   a11yButtons(box);
   const cur = CACHE.games.find((g) => g.id === sel) ?? CACHE.games[0];
-  $("#play-current").innerHTML = `<i>当前选择</i><b>${esc(cur.name)}</b>`;
+  $("#p-start").disabled = !canQuickStart(cur);
+  $("#play-current").innerHTML = `<i>当前选择</i><b>${esc(cur.name)}</b>
+    <span class="listing-info" title="${esc(cur.rules_id)}">${esc(listingInfo(cur))}</span>` +
+    (cur.display?.summary && !P.running ? `<span class="listing-info">${esc(cur.display.summary)}</span>` : "") +
+    (canQuickStart(cur) ? "" : `<span class="listing-info">无机器人补位，请匹配真人或到房间页邀请玩家。</span>`);
   requestAnimationFrame(() => {
     if (!box.clientWidth || box.scrollWidth <= box.clientWidth) return;
     const on = box.querySelector(".play-choice.on");
@@ -2916,8 +2998,8 @@ function renderPlayPicker() {
 }
 window.pickGame = function (g) {
   $("#p-game").value = g;
+  showPlayPicker();
   showView("play");
-  renderPlayPicker();
 };
 
 function viewStats(m, v) {
@@ -3003,6 +3085,10 @@ function viewStats(m, v) {
     return { meta: `<b>2 席</b> · 第 ${pub.ply ?? 0}/${pub.max_ply ?? "?"} 步 · 32 枚暗棋`,
       dotLab: "明暗", dots: [up > 0, up < 32],
       stats: [["已翻", `${up}/32`], ["暗棋", `${32 - up}`], ["事件", "…"]] };
+  }
+  if (m.game !== "othello") {
+    return { meta: `第 ${esc(v.round)} 轮 · ${esc(gamePhaseName(v))}`, dotLab: "公开局面", dots: [],
+      stats: [["轮", esc(v.round)], ["事件", "…"]] };
   }
   const c = pub.counts ?? { black: "?", white: "?" };
   return { meta: `<b>2 席</b> · 第 ${Math.ceil(v.round)} 手`, dotLab: `黑 ${c.black} : ${c.white} 白`, dots: [],
@@ -3138,7 +3224,10 @@ function miniStageInner(m, v) {
     }).join("");
     return `<div class="mn-bq">${cells}</div><div class="mn-side"><div class="big">${pub.ply ?? 0}</div><div class="sub">步 · 翻棋</div></div>`;
   }
-  /* othello */
+  if (m.game !== "othello") {
+    const rows = Object.entries(pub).slice(0, 3);
+    return `<div class="mn-chain">${rows.map(([k, val]) => `<span class="ell">${esc(displayLabel(listing(m.game)?.display?.fields, k))} · ${esc(displayValue(val))}</span>`).join("") || "等待公开局面"}</div>`;
+  }
   const board = pub.board ?? [];
   const cells = Array.from({ length: 64 }, (_, i) => `<span class="cell ${board[i] === 1 ? "b" : board[i] === 2 ? "w" : ""}"></span>`).join("");
   const c = pub.counts ?? { black: 2, white: 2 };
@@ -3166,7 +3255,8 @@ function ingestEvent(mid, e) {
   const isNewest = seq === null || seq > prev;
   if (seq !== null) TK.cursors[mid] = Math.max(prev, seq);
   TK.total[mid] = (TK.total[mid] ?? 0) + 1;
-  const txt = evText(e).replace(/^#\d+\s*/, "");
+  const game = WALL.live.find((m) => m.match_id === mid)?.game;
+  const txt = evText(e, game).replace(/^#\d+\s*/, "");
   const hot = HOT_EV.test(e.type);
   const item = { seq: seq ?? ((TK.cursors[mid] ?? 0) + 1), txt, hot };
   const evs = (WALL.evs[mid] ??= []);
@@ -3176,7 +3266,7 @@ function ingestEvent(mid, e) {
   if (!isNewest) { renderEvflow(mid); return; } // 补历史：只修正事件流，不更新「当前」
   WALL.now[mid] = txt;
   // r26-c TV 卡解说位：高光事件（hot≥1）经规则解说引擎采词——直播卡常驻最近一条解说金句
-  const cm = commentate(e);
+  const cm = pluginEvent(e, game) ? null : commentate(e);
   if (cm && cm.hot >= 1) WALL.cm[mid] = { txt: cm.t, hot: cm.hot };
   if (cm && cm.hot >= 2) pushQuote(mid, cm.t); // r27-b 金句频道：跨桌聚合高光轮播
   WALL.ts.push(Date.now());
@@ -3351,7 +3441,9 @@ function renderWall() {
       <div class="tvfoot"><span>视角切换回放已生成</span><span class="go">看回放 →</span></div>
     </div>`);
   }
-  if (!cells.length) {
+  if (!cells.length && !CACHE.games.length) {
+    cells.push(`<div class="tv empty">${noGames}</div>`);
+  } else if (!cells.length) {
     cells.push(`<div class="tv empty">此刻馆内安静，不如你来开一桌？
       <div style="margin-top:12px"><button class="btn" onclick="showView('play')">开一桌</button></div></div>`);
   }
@@ -3391,7 +3483,7 @@ function renderSched() {
     </div>`;
   });
   $("#sched").innerHTML = `<div class="srow head"><span>时间</span><span>游戏</span><span>同桌</span><span>看点</span><span style="text-align:right">状态</span></div>` +
-    (rows.join("") || `<div class="srow"><span class="vs">还没有对局——开一局就有了。</span></div>`);
+    (rows.join("") || `<div class="srow"><span class="vs">暂无对局</span></div>`);
   $("#sched-cnt").textContent = CACHE.matches.length ? `${CACHE.matches.length} 桌` : "";
 }
 
@@ -3408,8 +3500,9 @@ function renderZones() {
       : `<div class="gkv" style="margin-top:8px">榜上无名——开一局就有了。</div>`;
     return `<div class="gbox" id="z-${esc(g.id)}">
       <div class="gh"><span class="gname">${esc(g.name)}</span><span class="st num">今日 ${todays.length} 桌${liveM ? " · 1 直播" : ""}</span></div>
-      <div class="gkv">${GAME_DESC[g.id] ?? ""} · ${g.min_seats === g.max_seats ? g.min_seats + " 席" : g.min_seats + "-" + g.max_seats + " 席"}${todays.length ? "" : " · 虚位以待"}</div>
-      ${top3}
+      <div class="gkv">${GAME_DESC[g.id] ? GAME_DESC[g.id] + " · " : ""}${g.min_seats === g.max_seats ? g.min_seats + " 席" : g.min_seats + "-" + g.max_seats + " 席"}${todays.length ? "" : " · 虚位以待"}</div>
+      <div class="listing-info">${esc(listingInfo(g))}</div>
+      ${ranked(g) ? top3 : ""}
       <div class="gfoot">${liveM ? `<button class="mini" onclick="gotoMatch('${esc(liveM.match_id)}')">看直播</button>` : ""}<button class="mini" onclick="pickGame('${esc(g.id)}')">开一桌</button></div>
     </div>`;
   }).join("");
@@ -3425,7 +3518,7 @@ function renderClassics() {
         <span style="color:var(--amb);flex:none;font-size:12px">看回放</span>
         <span class="ell" style="flex-basis:100%;font-size:12px;color:var(--dim)">${esc(m.headline)}</span>
       </div>`).join("")
-    : `<div class="kv">暂无名局——开一局就有了。</div>`;
+    : `<div class="kv">暂无名局</div>`;
 }
 
 async function updateTicker(matches) {
@@ -3452,7 +3545,7 @@ async function updateTicker(matches) {
 
 function renderReport() {
   const fin = CACHE.matches.filter((m) => m.finished && m.headline && !m.aborted).slice(0, 6);
-  if (!fin.length) { $("#report").textContent = "暂无战报——开一局就有了。"; return; }
+  if (!fin.length) { $("#report").textContent = "暂无战报"; return; }
   $("#report").innerHTML = fin.map((m) => {
     const t = new Date(m.started_at ?? Date.now()).toTimeString().slice(0, 5);
     return `<div class="ell"><span class="t">${t}</span> ${esc(GAME_NAMES[m.game] ?? m.game)}桌 ${esc(m.match_id.slice(2, 7))} · ${esc(m.headline)}</div>`;
@@ -3473,6 +3566,7 @@ window.gotoMatch = function (id) {
   clearInterval(mtimer); clearInterval(R.timer); R.playing = false;
   if (mSSE) { mSSE.close(); mSSE = null; }
   $("#m-replay").innerHTML = "";
+  $("#m-game").replaceChildren();
   $("#m-guess").innerHTML = ""; // r21：竞猜层随对局切换清空（GZ 数据由 refreshGuess 重建）
   $("#m-log").innerHTML = "接入中…";
   $("#m-ttl").textContent = "接入对局…";
@@ -3535,14 +3629,14 @@ async function refreshMatchView() {
   try {
     const v = await api(`/matches/${mid}/view`);
     // 连续切桌时，上一局的响应可能晚于新局到达；旧响应绝不能覆盖新桌。
-    if (M.id !== mid) return;
-    // r23 修复（多轮 E2E 偶发 flake 的共同根源）：恢复壳（重启前在飞的落盘局）view 的 game="restored" 且无
-    // 游戏态——renderGame 读 public.players 崩进 catch，曾被误报为「对局不存在」。专门降级：解说与回放照常。
-    if (v.game === "restored") {
+    if (M.id !== mid || M.replay || !$("#v-match").classList.contains("on")) return;
+    // 老网关没有 restored 标记；不能仅凭游戏名判断，否则会误认同名插件。
+    if (v.restored === true || (v.game === "restored" && v.restored === undefined &&
+        v.turn === undefined && typeof v.public?.aborted === "boolean")) {
       $("#m-eyebrow").innerHTML = `「 围 观 」 <span style="letter-spacing:0;color:var(--amb)">● ${esc(M.id)}</span>`;
-      $("#m-ttl").textContent = "恢复壳对局（进程重启前在飞）——事件回放与解说可用，实时视图降级";
+      $("#m-ttl").textContent = (v.public?.aborted ? "对局已中止" : "对局已归档") + " · 原规则未上架时仅可查看事件记录";
       $("#m-game").innerHTML = "";
-      if (v.phase === "finished") {
+      if (matchFinished(v)) {
         const mid = M.id;
         await ensureFinalEvents(mid);
         if (M.id !== mid) return;
@@ -3583,12 +3677,13 @@ async function refreshMatchView() {
     // 不覆盖 #m-log 的回放渲染（seek 中/后，SSE 事件与轮询到达曾把日志跳回实时尾）
     if (!M.replay) renderLog($("#m-log"), MEVS);
     refreshGuess(v, mid); // r21：竞猜层随观战视图刷新（3s 轮询 + SSE 双驱动；终局 reveal 同步揭底）
-    if (v.phase === "finished") {
+    if (matchFinished(v)) {
       const mid = M.id;
       await ensureFinalEvents(mid);
       if (M.id !== mid) return;
       clearInterval(mtimer);
       if (mSSE) { mSSE.close(); mSSE = null; }
+      if (matchFailed(v)) { $("#m-replay").textContent = "对局异常中断，仅可查看事件记录。"; return; }
       R = { playing: false, pos: MSINCE, seat: "spectator", timer: null, total: MSINCE };
       renderReplayBar();
     }
@@ -3860,12 +3955,13 @@ function commentate(e) {
     case "round_stalled":
       return { hot: 1, t: `连续 ${d.consecutive} 轮无淘汰——有人在水，有人在等` };
     case "match_ended":
-      return { hot: 2, t: `对局定格，比分入册——感谢收看本场对决` };
+      return { hot: 2, t: `对局结束，感谢收看本场对决` };
     default:
       return null;
   }
 }
 function pushCommentary(e, live) {
+  if (pluginEvent(e, eventGame(MEVS))) return;
   const c = commentate(e);
   if (c) {
     CM.evs.push({ seq: e.seq, hot: c.hot, t: c.t, ts: e.ts ?? Date.now() });
@@ -3897,6 +3993,7 @@ function evPoint(e) {
 }
 function lanePct(seq, total) { return ((seq / Math.max(total, 1)) * 100).toFixed(2) + "%"; }
 function renderLanes() {
+  const game = eventGame(MEVS);
   const w = $("#m-lanes");
   if (!w) return;
   const names = seatNames(MEVS);
@@ -3904,11 +4001,11 @@ function renderLanes() {
   const total = R.total;
   let html = `<div class="lane"><div class="lab pub">公共轨</div><div class="track">` +
     MEVS.filter((e) => evLane(e) === 0).map((e) =>
-      `<div class="pt ${evPoint(e)} ${e.seq <= R.pos ? "done" : ""}" style="left:${lanePct(e.seq, total)}" title="#${e.seq} ${evText(e).replace(/<[^>]+>/g, "")}" onclick="replaySeek(${e.seq})"></div>`).join("") + `</div></div>`;
+      `<div class="pt ${evPoint(e)} ${e.seq <= R.pos ? "done" : ""}" style="left:${lanePct(e.seq, total)}" title="#${e.seq} ${evText(e, game).replace(/<[^>]+>/g, "")}" onclick="replaySeek(${e.seq})"></div>`).join("") + `</div></div>`;
   for (const s of seats) {
     html += `<div class="lane"><div class="lab"><b>${s}号</b> ${esc(names[s] ?? "")}</div><div class="track">` +
       MEVS.filter((e) => evLane(e) === s).map((e) =>
-        `<div class="pt ${evPoint(e)} ${e.seq <= R.pos ? "done" : ""}" style="left:${lanePct(e.seq, total)}" title="#${e.seq} ${evText(e).replace(/<[^>]+>/g, "")}" onclick="replaySeek(${e.seq})"></div>`).join("") + `</div></div>`;
+        `<div class="pt ${evPoint(e)} ${e.seq <= R.pos ? "done" : ""}" style="left:${lanePct(e.seq, total)}" title="#${e.seq} ${evText(e, game).replace(/<[^>]+>/g, "")}" onclick="replaySeek(${e.seq})"></div>`).join("") + `</div></div>`;
   }
   html += `<div class="cursor" style="left:calc(var(--laneLab) + (100% - var(--laneLab)) * ${R.pos / Math.max(total, 1)})"></div>`;
   w.innerHTML = html;
@@ -3919,7 +4016,7 @@ function renderNowCard() {
   const e = MEVS[R.pos];
   if (!e) { c.innerHTML = ""; return; }
   const kinds = { phase_started: "相位", round_started: "轮次", hand_started: "手牌", challenge_resolved: "开盒对质", vote_result: "计票", player_died: "出局", street_dealt: "发牌", said: "发言", last_words: "遗言", match_ended: "终局", match_started: "开局" };
-  c.innerHTML = `<div class="seq">#${String(e.seq).padStart(2, "0")}</div><div class="tx"><span class="kind">${kinds[e.type] ?? "事件"}</span>${evText(e)}${reasonHTML(e)}</div>`;
+  c.innerHTML = `<div class="seq">#${String(e.seq).padStart(2, "0")}</div><div class="tx"><span class="kind">${kinds[e.type] ?? "事件"}</span>${evText(e, eventGame(MEVS))}${reasonHTML(e)}</div>`;
 }
 function renderReplayBar() {
   const names = seatNames(MEVS);
@@ -3927,7 +4024,7 @@ function renderReplayBar() {
   // 观战他人的局无席位凭据，服务端按私有信息隔离拒绝（403），选项隐藏并给出提示
   const own = M.id && P.id === M.id && P.token;
   const opts = own
-    ? Object.keys(names).map((s) => `<option value="${s}" ${String(R.seat) === s ? "selected" : ""}>${s}号（我）视角</option>`).join("")
+    ? Object.keys(names).filter((s) => Number(s) === P.seat).map((s) => `<option value="${s}" ${String(R.seat) === s ? "selected" : ""}>${s}号（我）视角</option>`).join("")
     : "";
   $("#m-replay").innerHTML =
     `<div class="sect eyebrow">「 回 放 」 拖动时间轴${own ? " / 切换视角，看每个 Agent 当时到底知道什么" : "，重看整局走向"}</div>` +
@@ -3967,8 +4064,15 @@ window.replayToggle = function () {
 async function loadStep() {
   try {
     // r15：自己参战的局自动带席位凭据——座位视角（私有信息）可用
-    const headers = (M.id && P.id === M.id && P.token) ? { "x-seat-token": P.token } : undefined;
-    const j = await api(`/matches/${M.id}/replay/step?to=${R.pos}&seat=${R.seat}`, headers ? { headers } : undefined);
+    const mid = M.id, { pos, seat } = R;
+    const headers = (mid && P.id === mid && P.token) ? { "x-seat-token": P.token } : undefined;
+    const j = await api(`/matches/${mid}/replay/step?to=${pos}&seat=${seat}`, headers ? { headers } : undefined);
+    if (M.id !== mid || pos !== R.pos || seat !== R.seat || !$("#v-match").classList.contains("on")) return;
+    if (j.error) {
+      $("#m-game").textContent = j.message || j.error;
+      clearInterval(R.timer); R.playing = false;
+      return;
+    }
     if (j.view) renderGame(j.view, $("#m-game"), false);
     $("#m-eyebrow").innerHTML = `「 回 放 」 <span style="letter-spacing:0;color:var(--grn)">● 事件 ${R.pos}/${R.total} · ${R.seat === "spectator" ? "上帝视角" : R.seat + "号视角"}</span>`;
     if (j.events) {
@@ -3990,6 +4094,14 @@ async function loadStep() {
 }
 
 window.showPlayPicker = function () {
+  stopPlayPolling();
+  if (Q.id) stopQueue();
+  P.running = false; P.launch++;
+  $("#p-status").textContent = "";
+  $("#p-msg").textContent = "";
+  $("#p-board").replaceChildren();
+  $("#p-log").textContent = "尚未入座";
+  $("#my-status").textContent = "尚未入座";
   $("#v-play")?.classList.remove("playing");
   const b = $("#p-change");
   if (b) b.style.display = "none";
@@ -3997,6 +4109,11 @@ window.showPlayPicker = function () {
 };
 function enterPlayMatch(matchId, seatToken, seatId, game, prefix = "") {
   P.id = matchId; P.token = seatToken; PEVS = []; PSINCE = -1;
+  P.seat = seatId; P.running = true; P.launch++;
+  $("#p-board").replaceChildren();
+  $("#p-log").textContent = "正在读取对局…";
+  $("#p-game").value = game;
+  renderPlayPicker();
   resetBoardSelection();
   $("#v-play")?.classList.add("playing");
   const change = $("#p-change");
@@ -4005,9 +4122,16 @@ function enterPlayMatch(matchId, seatToken, seatId, game, prefix = "") {
   const ms = $("#my-status");
   if (ms) ms.innerHTML = `${esc(matchId)}<br>座位 ${seatId} 号 · ${esc(GAME_NAMES[game] ?? game)}`;
   $("#p-msg").textContent = "";
-  clearInterval(ptimer);
+  startPlayPolling();
+}
+function stopPlayPolling() {
+  clearInterval(ptimer); ptimer = null;
+  P.pending = null;
+}
+function startPlayPolling() {
+  stopPlayPolling();
+  ptimer = setInterval(() => { if (!P.pending) pollPlay(); }, 1200);
   pollPlay();
-  ptimer = setInterval(pollPlay, 1200);
 }
 
 function stopQueue() {
@@ -4023,27 +4147,34 @@ function queueStatusText(q) {
   return `匹配中 · ${q.position}/${q.seats} 位 · 已等待 ${sec}s`;
 }
 
+function playRequest(g) {
+  const seats = Math.min(g.max_seats, Math.max(g.min_seats, SEATS_DEFAULT[g.id] ?? g.min_seats));
+  return JSON.stringify({ game: g.id, seats, ...gameTerms(g) });
+}
 window.startPlay = async function () {
-  const g = $("#p-game").value;
-  if (!g) return;
+  const g = listing($("#p-game").value);
+  if (!g || !canQuickStart(g)) return;
   stopQueue(); // 快速开局与真人队列互斥
-  const seats = SEATS_DEFAULT[g] ?? 3;
+  const launch = ++P.launch;
   $("#p-status").textContent = "开局中…";
   try {
     const qs = await api("/lobby/quickstart", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ game: g, seats }),
+      body: playRequest(g),
     });
-    if (qs.error) { $("#p-status").textContent = "开局失败：" + qs.error; return; }
-    enterPlayMatch(qs.match_id, qs.seat_token, qs.seat_id, g);
-  } catch { $("#p-status").textContent = "开局失败：网关不可达"; }
+    if (launch !== P.launch) return;
+    if (qs.error) { $("#p-status").textContent = "开局失败：" + launchError(qs); return; }
+    enterPlayMatch(qs.match_id, qs.seat_token, qs.seat_id, g.id);
+  } catch { if (launch === P.launch) $("#p-status").textContent = "开局失败：网关不可达"; }
 };
 
 async function pollQueue(game) {
   if (!Q.id) return;
+  const ticket = Q.id;
   try {
     const q = await api(`/lobby/queue/${Q.id}?token=${encodeURIComponent(Q.token)}`);
+    if (ticket !== Q.id) return;
     if (q.error) {
       stopQueue();
       $("#p-status").textContent = "匹配失败：" + q.error;
@@ -4068,63 +4199,87 @@ async function pollQueue(game) {
 
 window.queuePlay = async function () {
   if (Q.id) { stopQueue(); $("#p-status").textContent = "已取消匹配"; return; }
-  const g = $("#p-game").value;
+  const g = listing($("#p-game").value);
   if (!g) return;
-  const seats = SEATS_DEFAULT[g] ?? 3;
+  const launch = ++P.launch;
   $("#p-status").textContent = "正在匹配真人…";
   try {
     const q = await api("/lobby/queue", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ game: g, seats }),
+      body: playRequest(g),
     });
-    if (q.error) { $("#p-status").textContent = "匹配失败：" + q.error; return; }
+    if (launch !== P.launch) {
+      if (q.ticket_id && q.token && q.status === "waiting") {
+        fetch(`/api/v1/lobby/queue/${q.ticket_id}`, { method: "DELETE", headers: { "x-queue-token": q.token } }).catch(() => {});
+      }
+      return;
+    }
+    if (q.error) { $("#p-status").textContent = "匹配失败：" + launchError(q); return; }
     Q.id = q.ticket_id; Q.token = q.token;
     if (q.status === "matched") {
       Q.id = null; Q.token = null;
-      enterPlayMatch(q.match_id, q.seat_token, q.seat_id, g, "匹配成功 · ");
+      enterPlayMatch(q.match_id, q.seat_token, q.seat_id, g.id, "匹配成功 · ");
       return;
     }
     $("#p-status").textContent = queueStatusText(q);
-    Q.timer = setInterval(() => pollQueue(g), 1200);
-  } catch { $("#p-status").textContent = "匹配失败：网关不可达"; }
+    Q.timer = setInterval(() => pollQueue(g.id), 1200);
+  } catch { if (launch === P.launch) $("#p-status").textContent = "匹配失败：网关不可达"; }
 };
 
 async function pollPlay() {
   // r47：离开试玩页后不再拉隐藏页数据
-  if (!P.id || !document.querySelector("#v-play")?.classList.contains("on")) return;
+  if (!P.running || !$("#v-play")?.classList.contains("on")) return;
+  const mid = P.id;
+  const request = P.pending = {};
   try {
-    const h = { "x-seat-token": P.token };
-    const v = await (await fetch(`/api/v1/matches/${P.id}/view`, { headers: h })).json();
-    const evs = await (await fetch(`/api/v1/matches/${P.id}/events?since=${PSINCE}`, { headers: h })).json();
+    const headers = { "x-seat-token": P.token };
+    const v = await api(`/matches/${mid}/view`, { headers });
+    if (P.pending !== request) return;
+    if (v.error) throw new Error(v.error);
+    const evs = await api(`/matches/${mid}/events?since=${PSINCE}`, { headers });
+    if (P.pending !== request) return;
     if (evs.events.length) { PEVS.push(...evs.events); PSINCE = evs.events[evs.events.length - 1].seq; }
-    if (v.phase === "finished") {
+    renderGame(v, $("#p-board"), true);
+    renderLog($("#p-log"), PEVS);
+    if (matchFinished(v)) {
       clearInterval(ptimer);
-      const rep = await (await fetch(`/api/v1/matches/${P.id}/replay`, { headers: h })).json();
-      const scoreTxt = rep.scores ? Object.entries(rep.scores).map(([k, x]) => `${k}号${x === 1 ? "胜" : x === 0.5 ? "平" : "负"}`).join(" ") : "";
+      P.running = false;
+      if (matchFailed(v)) { $("#p-status").textContent = "对局异常中断，仅可查看事件记录。"; return; }
+      const rep = await api(`/matches/${mid}/replay`, { headers });
+      if (P.pending !== request) return;
+      const scoreTxt = rep.scores ? Object.entries(rep.scores).map(([k, x]) => `${k}号${x === 1 ? "胜" : x === 0.5 ? "平" : x === 0 ? "负" : "得分 " + x}`).join(" ") : "";
       const my = (rep.ratings ?? []).find((r) => r.seat === v.you.seat);
       $("#p-status").innerHTML = `对局结束 · <span style="color:var(--grn)">${esc(scoreTxt)}</span>` +
         (my ? ` · 我的 elo ${Math.round(my.old)}→<span style="color:var(--amb)">${Math.round(my.new)}</span>（${my.delta > 0 ? "+" : ""}${my.delta}）` : "") +
-        ` · <button class="mini" onclick="gotoMatch('${esc(P.id)}')">复盘本局（我的视角）</button>`;
+        ` · <button class="mini" onclick="gotoMatch('${esc(P.id)}')">复盘本局</button>`;
     }
-    renderGame(v, $("#p-board"), true);
-    renderLog($("#p-log"), PEVS);
-  } catch { clearInterval(ptimer); }
+  } catch {
+    if (P.pending !== request) return;
+    $("#p-board").textContent = "暂时无法读取对局，请检查连接或重新开局。";
+    clearInterval(ptimer); ptimer = null;
+  } finally {
+    if (P.pending === request) P.pending = null;
+  }
 }
 
-window.act = async function (action) {
-  if (!P.id || ACT_BUSY) return; // r47：双击/连点不得并发提交同一回合
-  ACT_BUSY = true;
+window.act = async function (action, turn) {
+  const mid = P.id;
+  if (!P.running || ACT_BUSY === mid) return;
+  ACT_BUSY = mid;
   try {
     const r = await fetch(`/api/v1/matches/${P.id}/actions`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-seat-token": P.token },
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({ action, turn }),
     });
     const j = await r.json();
-    $("#p-msg").textContent = j.ok ? "" : "动作被拒：" + j.error;
-  } catch { $("#p-msg").textContent = "提交失败：网关不可达"; }
-  finally { ACT_BUSY = false; pollPlay(); }
+    if (P.id === mid && P.running) $("#p-msg").textContent = j.ok ? "" : "动作被拒：" + j.error;
+  } catch { if (P.id === mid && P.running) $("#p-msg").textContent = "提交失败：网关不可达"; }
+  finally {
+    if (ACT_BUSY === mid) ACT_BUSY = null;
+    if (P.id === mid) pollPlay();
+  }
 };
 
 /** r45 通用读数条：只消费视图现成数值，不猜、不写死。 */
@@ -4767,7 +4922,75 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// 只消费网关给当前视角返回的字段。第三方插件无需向浏览器提供脚本或模板。
+function pluginState(title, data, labels) {
+  const fields = Object.entries(data ?? {});
+  if (!fields.length) return "";
+  return `<div class="eyebrow">${esc(title)}</div><dl class="plugin-state">` +
+    fields.map(([k, value]) => `<div><dt>${esc(displayLabel(labels, k))}</dt><dd>${esc(displayValue(value))}</dd></div>`).join("") + "</dl>";
+}
+function renderPlugin(v, box, interactive) {
+  if (!box.querySelector(".plugin-view")) {
+    box.innerHTML = `<div class="plugin-view"></div><div class="plugin-actions"></div>`;
+  }
+  const display = listing(v.game)?.display;
+  const finished = matchFinished(v);
+  const seat = v.you?.seat > 0 && v.you.status !== "spectator";
+  const time = !finished && Number.isFinite(v.ms_remaining) ? ` · 剩余 ${Math.ceil(v.ms_remaining / 1000)} 秒` : "";
+  box.querySelector(".plugin-view").innerHTML =
+    `<div class="stage-ttl">${esc(GAME_NAMES[v.game] ?? v.game)}</div>
+     <div class="kv">第 ${esc(v.round)} 轮 · ${esc(gamePhaseName(v))}${time}</div>` +
+    (display?.summary ? `<p class="plugin-summary">${esc(display.summary)}</p>` : "") +
+    pluginState("公开局面", v.public, display?.fields) +
+    (seat ? pluginState(`${v.you.seat} 号席位私有信息`, v.private, display?.fields) : "") +
+    (finished ? pluginState("各席得分", v.result?.scores) : "");
+
+  // 轮询时单独更新局面，同一回合保留输入框、选区和焦点。
+  const panel = box.querySelector(".plugin-actions");
+  const active = interactive && seat && v.you.active && !finished;
+  const actions = active ? v.legal_actions ?? [] : [];
+  const key = JSON.stringify([v.match_id, v.you?.seat, v.turn, v.phase, v.round, finished, actions]);
+  if (panel.dataset.key === key) return;
+  panel.dataset.key = key;
+  panel.textContent = interactive && !active && !finished ? "等待其他席位行动…" : "";
+  for (const move of actions) {
+    const row = document.createElement("div");
+    const button = document.createElement("button");
+    button.className = "btn";
+    button.textContent = move.hint || move.type;
+    button.title = move.type;
+    let input;
+    if (move.schema && Object.keys(move.schema).length) {
+      const label = document.createElement("label");
+      label.className = "listing-info";
+      label.textContent = `${move.type} 的参数（JSON 对象） · ${JSON.stringify(move.schema)}`;
+      input = document.createElement("textarea");
+      input.rows = 2;
+      input.placeholder = "{}";
+      label.append(input);
+      row.append(label);
+    }
+    button.onclick = () => {
+      if (P.id !== v.match_id) return;
+      let params;
+      try { params = JSON.parse(input?.value.trim() || "{}"); } catch { params = null; }
+      if (!params || typeof params !== "object" || Array.isArray(params)) {
+        $("#p-msg").textContent = "动作参数需要是有效的 JSON 对象。";
+        input?.focus();
+        return;
+      }
+      act({ ...params, type: move.type }, v.turn);
+    };
+    row.append(button);
+    panel.append(row);
+  }
+}
+
 function renderGame(v, box, interactive) {
+  if (matchFailed(v)) {
+    box.textContent = "本局因游戏模块异常而中断。";
+    return;
+  }
   const entering = box.dataset.game !== v.game;
   if (v.game === "othello") renderOthello(v, box, interactive);
   else if (v.game === "werewolf_lite") renderWolf(v, box, interactive);
@@ -4783,7 +5006,8 @@ function renderGame(v, box, interactive) {
   else if (v.game === "idiom_chain") renderIdiomChain(v, box, interactive);
   else if (v.game === "feihualing") renderFeihualing(v, box, interactive);
   else if (v.game === "banqi") renderBanqi(v, box, interactive);
-  else renderDice(v, box, interactive);
+  else if (v.game === "liars_dice") renderDice(v, box, interactive);
+  else renderPlugin(v, box, interactive);
   // 统一头部：在所有渲染器写完之后「插到最前面」——用 insertAdjacentHTML 而不是
   // 重排 innerHTML，这样 input/textarea 的当前值与已绑定的事件都不会被打断。
   box.insertAdjacentHTML("afterbegin", gameHeadHTML(v));

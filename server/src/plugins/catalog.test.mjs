@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { loadCatalog } from "./catalog.ts";
 import { houseBotsFor } from "../bots/registry.ts";
@@ -53,6 +54,9 @@ test("a bad list cannot silently expand the catalog or override a native game", 
     [[{ ...race, id: "other" }], /does not match/], [[{ ...race, module: "https://example.invalid/g.mjs" }], /relative/],
     [[{ ...race, module: "./../race.mjs" }], /relative/], [[{ ...race, module: "/race.mjs" }], /relative/],
   ]) await assert.rejects(f.load(games), error);
+  const empty = new Gateway(f.state, { catalog: [] });
+  await empty.ready;
+  assert.throws(() => empty.registerGame(createOthello()), /configured catalog/);
   const gw = new Gateway(f.state);
   const original = createOthello();
   assert.throws(() => gw.registerGame({ ...original }), /Reserved witness/);
@@ -150,8 +154,13 @@ test("changing an installed game's bytes cannot mix ranks or reinterpret old mov
     assert.equal(scores.length, 2);
     assert.ok(scores.every(x => x.games === 1));
   });
-  await writeFile(f.module, source.replace("const finish = 11;", "const finish = 15;"));
-  await withGateway(f, games, async (_, api) => {
+  await writeFile(f.module, source.replace("const finish = 11;", "const finish = 15;").replace("领航员-", "新版-"));
+  await withGateway(f, games, async (gw, api) => {
+    await finish(gw, true);
+    const rows = (await api("/matches")).matches;
+    assert.deepEqual(rows.find(m => m.match_id === id).seats, ["领航员-1", "领航员-2"]);
+    assert.deepEqual((await api("/matches/" + id + "/replay")).seat_names, { 1: "领航员-1", 2: "领航员-2" });
+    await api("/matches/" + id + "/guess", 410);
     assert.notEqual((await api("/games")).games[0].rules_id, revision);
     assert.deepEqual((await api("/leaderboard/star_race")).leaderboard, []);
     assert.equal((await api("/matches/" + id + "/replay")).rules_id, revision);
@@ -186,5 +195,78 @@ test("an explicit catalog controls acceptance of portable Othello receipts", asy
       await assert.rejects(client.importReceipt(user.session_token, {}),
         e => e.code === (listed ? "INVALID_RECEIPT" : "UNSUPPORTED_RULES"));
     });
+  }
+});
+
+test("the example planet loads pinned third-party bytes alongside one built-in", async () => {
+  const list = await loadCatalog(fileURLToPath(new URL("../../examples/planet.json", import.meta.url)));
+  assert.deepEqual(list.map(p => [p.game.meta.id, p.source, p.records]), [
+    ["star_race", "installed", "session"], ["othello", "builtin", "replay"],
+  ]);
+});
+
+test("an interrupted game remains interrupted after repeated restarts and delisting", async t => {
+  const f = await files(t);
+  const interrupted = {
+    match_id: "m_interrupted", game: race.id, rules_id: "old", records: "replay", aborted: true,
+    seats: { 1: "a", 2: "b" }, started_at: 1, headline: "已中止", events: [], scores: null,
+  };
+  await writeFile(f.state, JSON.stringify({ matches: [interrupted] }));
+  for (const games of [[race], [], [race]]) {
+    await withGateway(f, games, async (_, api) => {
+      assert.equal((await api("/matches")).matches[0].aborted, true);
+      assert.equal((await api("/matches/m_interrupted/view?slim=1")).restored, true);
+      const replay = await api("/matches/m_interrupted/replay");
+      assert.equal(replay.aborted, true);
+      assert.equal(replay.scores, null);
+    });
+  }
+});
+
+test("private plugin events cannot become spectator headlines, guesses or replay summaries", async t => {
+  const f = await files(t);
+  await writeFile(f.module, source.replace("  apiVersion: 1,", `
+    factions: { role: "pilot", label: "身份", headlines: { pilot: "hidden winner" } },
+    apiVersion: 1,`).replace("events: [{ type:", `events: [
+      { type: "game_won", visibility: { seats: [1] }, data: { roles: { 1: "pilot" }, winner: "pilot" } },
+      { type: "game_ended", visibility: { seats: [1] }, data: { reason: "hidden reason", hands_played: 12 } },
+      { type:`));
+  await withGateway(f, [race], async (gw, api) => {
+    const path = "/matches/" + await finish(gw);
+    assert.equal((await api("/matches")).matches[0].headline, "已结束");
+    assert.deepEqual((await api(path + "/guess")).targets, []);
+    const replay = await api(path + "/replay");
+    assert.equal(replay.reason, null);
+    assert.equal(replay.hands_played, null);
+    assert.ok(!replay.events.some(e => e.type === "game_won"));
+  });
+});
+
+test("a failed ranked plugin never credits the local board or runs again for a replay", async t => {
+  const f = await files(t);
+  await writeFile(f.module, source.replace("init(seats) {", 'init(seats) { throw new Error("private example");'));
+  await withGateway(f, [{ ...race, records: "ranked" }], async (gw, api) => {
+    const path = "/matches/" + gw.startBotMatch(race.id);
+    const replay = await api(path + "/replay");
+    assert.equal(replay.events.at(-1).type, "match_failed");
+    assert.doesNotMatch(JSON.stringify(replay), /private example/);
+    assert.equal(replay.finished, true);
+    assert.equal(replay.ratings, null);
+    assert.deepEqual((await api("/leaderboard/star_race")).leaderboard, []);
+    await api(path + "/replay/step", 410);
+  });
+});
+
+test("station labels do not fork a game's rules and accept only display text", async t => {
+  const f = await files(t);
+  const display = { summary: "两人轮流驾驶", fields: { position: "进度" }, phases: { flight: "航行" } };
+  const [original] = await f.load([race]);
+  await withGateway(f, [{ ...race, display }], async (_, api) => {
+    const [g] = (await api("/games")).games;
+    assert.equal(g.rules_id, original.rulesId);
+    assert.deepEqual(g.display, display);
+  });
+  for (const bad of [{ html: "markup" }, { fields: ["进度"] }, { phases: { flight: {} } }, { summary: 1 }]) {
+    await assert.rejects(f.load([{ ...race, display: bad }]), /Game catalog/);
   }
 });

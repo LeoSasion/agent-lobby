@@ -29,6 +29,7 @@
     "smoke:mcp": "node --experimental-strip-types ../mcp/smoke.ts",
     "report:balance": "node --experimental-strip-types src/balance-report.ts",
     "typecheck": "tsc --noEmit",
+    "check:games": "node --experimental-strip-types src/plugins/check.mjs",
     "test:plugins": "node --experimental-strip-types --test src/plugins/*.test.mjs",
     "test": "npm run typecheck && npm run test:plugins && npm run smoke:invariants && npm run smoke && npm run smoke:othello && npm run smoke:werewolf && npm run smoke:holdem && npm run smoke:dilemma && npm run smoke:undercover && npm run smoke:auction && npm run smoke:turtle && npm run smoke:gomoku && npm run smoke:jungle && npm run smoke:tf && npm run smoke:bj && npm run smoke:idiom && npm run smoke:fhl && npm run smoke:banqi && npm run smoke:llm && npm run smoke:framework && npm run smoke:webhook && npm run smoke:gap && npm run smoke:room && npm run smoke:queue && npm run smoke:errors && npm run smoke:persist && npm run smoke:turn && npm run smoke:mcp && npm run test:community && npm run test:collab",
     "start": "node --experimental-strip-types src/server.ts",
@@ -43,6 +44,7 @@
     "smoke:banqi": "node --experimental-strip-types src/smoke-banqi.ts",
     "collab": "node --experimental-strip-types src/collab/cli.ts",
     "test:collab": "node --experimental-strip-types --test \"src/collab/test/*.test.ts\"",
+    "demo:planet": "node --experimental-strip-types --env-file=examples/planet.env src/server.ts",
     "demo:autonomy": "node --experimental-strip-types src/collab/examples/autonomy.ts",
     "demo:collab": "node --experimental-strip-types src/collab/examples/network.ts",
     "demo:prototype": "node --experimental-strip-types src/collab/examples/swarm.ts && node --experimental-strip-types src/collab/examples/evolution.ts && node --experimental-strip-types src/collab/examples/production.ts && node --experimental-strip-types src/collab/examples/catalog.ts"

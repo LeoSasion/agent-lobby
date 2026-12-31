@@ -7,8 +7,19 @@
 import type { Action, AgentView, LegalAction, MatchEvent, SeatId } from "../protocol.ts";
 import type { RatingDelta } from "../arena/rating.ts";
 import type { MoveAck } from "../network/node.ts";
+import type { ListedGame, Records } from "../plugins/types.ts";
 
-export interface QuickstartOptions {
+/** 可选。将目录中的规则标识和记录方式带回网关，变化时由调用方重新确认。 */
+export interface GameTerms {
+  rulesId?: string;
+  records?: Records;
+}
+
+function gameTerms(opts: GameTerms) {
+  return { rules_id: opts.rulesId, records: opts.records };
+}
+
+export interface QuickstartOptions extends GameTerms {
   game: string;
   seats?: number;
   name?: string;
@@ -67,12 +78,18 @@ export interface MatchResult {
   events: MatchEvent[];
 }
 
-export interface GameInfo {
+export interface GameInfo extends GameTerms {
   id: string;
   name: string;
   minSeats: number;
   maxSeats: number;
   defaultTimeoutMs: number;
+  /** 旧版网关可能没有插件信息。缺失时不推断来源、能力或记录方式。 */
+  source?: ListedGame["source"];
+  author?: string;
+  version?: string;
+  houseBots?: boolean;
+  portable?: boolean;
 }
 
 export interface LeaderboardRow {
@@ -172,6 +189,13 @@ export class ArenaClient {
       minSeats: g.min_seats as number,
       maxSeats: g.max_seats as number,
       defaultTimeoutMs: g.default_timeout_ms as number,
+      ...(typeof g.source === "string" && { source: g.source as ListedGame["source"] }),
+      ...(typeof g.author === "string" && { author: g.author }),
+      ...(typeof g.version === "string" && { version: g.version }),
+      ...(typeof g.rules_id === "string" && { rulesId: g.rules_id }),
+      ...(typeof g.records === "string" && { records: g.records as Records }),
+      ...(typeof g.house_bots === "boolean" && { houseBots: g.house_bots }),
+      ...(typeof g.portable === "boolean" && { portable: g.portable }),
     }));
   }
 
@@ -179,7 +203,7 @@ export class ArenaClient {
   async quickstart(opts: QuickstartOptions): Promise<MatchHandle> {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (opts.apiKey) headers.authorization = `Bearer ${opts.apiKey}`;
-    const body: Record<string, unknown> = { game: opts.game };
+    const body: Record<string, unknown> = { game: opts.game, ...gameTerms(opts) };
     if (opts.seats !== undefined) body.seats = opts.seats;
     if (opts.name !== undefined) body.name = opts.name;
     let r: Record<string, unknown>;
@@ -229,7 +253,7 @@ export class ArenaClient {
   }
 
   /** 创建多人房间（创建者即 1 号位；满员自动开局） */
-  async createRoom(opts: {
+  async createRoom(opts: GameTerms & {
     game: string;
     seats?: number;
     name?: string;
@@ -240,7 +264,7 @@ export class ArenaClient {
   }): Promise<{ roomId: string; joinToken: string; status: string }> {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (opts.apiKey) headers.authorization = `Bearer ${opts.apiKey}`;
-    const body: Record<string, unknown> = { game: opts.game };
+    const body: Record<string, unknown> = { game: opts.game, ...gameTerms(opts) };
     if (opts.seats !== undefined) body.seats = opts.seats;
     if (opts.name !== undefined) body.name = opts.name;
     if (opts.timeoutMs !== undefined) body.timeout_ms = opts.timeoutMs;
@@ -253,11 +277,11 @@ export class ArenaClient {
   /** 加入房间（webhook 通道需 apiKey 且该身份注册时带 callback_url） */
   async joinRoom(
     roomId: string,
-    opts: { name?: string; apiKey?: string; channel?: "http" | "webhook"; portable?: boolean },
+    opts: GameTerms & { name?: string; apiKey?: string; channel?: "http" | "webhook"; portable?: boolean },
   ): Promise<{ roomId: string; joinToken: string; status: string; playerIndex: number }> {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (opts.apiKey) headers.authorization = `Bearer ${opts.apiKey}`;
-    const body: Record<string, unknown> = {};
+    const body: Record<string, unknown> = gameTerms(opts);
     if (opts.name !== undefined) body.name = opts.name;
     if (opts.channel) body.channel = opts.channel;
     if (opts.portable) body.portable = true;
@@ -424,7 +448,7 @@ export class MatchHandle {
       if (typeof v?.phase !== "string" || typeof v?.you?.active !== "boolean") {
         throw new Error(`views() 收到异常视图：${JSON.stringify(v).slice(0, 200)}`);
       }
-      if (v.phase === "finished") {
+      if (v.result != null || v.you.status === "finished" || v.phase === "finished") {
         this._finished = true;
         await this.loadResult();
         yield v;

@@ -295,6 +295,7 @@ export class Gateway {
 
   /** Compatibility for trusted code embedding the gateway without a station catalog. */
   registerGame(game: GameModule<unknown>): void {
+    if (this.catalogConfigured) throw new Error("Cannot register games outside the configured catalog");
     const id = game.meta.id;
     const builtin = builtinGame(id);
     if (id === "othello" && !isOriginalOthello(game)) throw new Error("Reserved witness rules: " + id);
@@ -411,7 +412,7 @@ export class Gateway {
           started_at: rm.startedAt,
           // 在飞快照统一标注中止（列表可见）；终局沿用原 headline
           headline: finished ? rm.headline : "进程退出时进行中（已中止）",
-          aborted: finished ? undefined : true,
+          aborted: rm.aborted || !finished ? true : undefined,
           seats: Object.fromEntries([...rm.seatAgents.entries()].map(([s, a]) => [String(s), a])),
           // r9 自查 P1：此前只存元数据——重启后 replay 空壳 + persistState 的 isFinished 过滤
           // 把恢复壳（恒报 false）排除在下次落盘之外，历史每重启一代即静默丢失一代（复利丢失）。
@@ -907,6 +908,7 @@ export class Gateway {
       // 而 bot 表演赛会持续产生新对局——20 条窗口很快被已散场的桌占满，把仍在进行的直播
       // 挤出窗口（实测 12 桌在飞却只报 5 场直播）。60 条仍远小于持久化侧的 100 场滚动窗口。
       const list = [...this.matches.values()]
+        .slice(-60)
         .map((rm) => ({
           match_id: rm.match.id,
           game: rm.gameId,
@@ -916,17 +918,16 @@ export class Gateway {
           aborted: rm.aborted === true,
           started_at: rm.startedAt,
           headline: rm.headline,
-          seats: [...rm.seatAgents.keys()].sort((a, b) => a - b).map((s) => this.nameOf(rm.seatAgents.get(s)!)),
+          seats: Object.values(this.seatNames(rm)),
         }))
-        .slice(-60)
         .reverse();
       return this.json(res, 200, { matches: list });
     }
     if (method === "GET" && path === "/api/v1/games") {
       return this.json(res, 200, {
-        games: [...this.games.values()].map(({ game: g, author, version, source, rulesId, records, createBot }) => ({
+        games: [...this.games.values()].map(({ game: g, author, version, source, rulesId, records, createBot, display }) => ({
           id: g.meta.id,
-          source, author, version, records, rules_id: rulesId,
+          source, author, version, records, rules_id: rulesId, display,
           house_bots: !!createBot,
           portable: this.supportsWitness(g.meta.id),
           name: g.meta.name,
@@ -1469,6 +1470,8 @@ export class Gateway {
         }
         return this.json(res, 200, {
           room_id: room.id,
+          game: room.game,
+          ...this.listingTerms(room.game),
           join_token: existing.joinToken,
           player_index: room.players.indexOf(existing) + 1,
           seats: room.seats,
@@ -1499,6 +1502,8 @@ export class Gateway {
       const started = this.tryStartRoom(room, false);
       return this.json(res, 200, {
         room_id: room.id,
+        game: room.game,
+        ...this.listingTerms(room.game),
         join_token: joinToken,
         player_index: room.players.length,
         seats: room.seats,
@@ -1759,6 +1764,16 @@ export class Gateway {
     });
   }
 
+  /** 机器人和玩家都可能改名。按开局时的座次显示，旧快照缺失时才查当前名称。 */
+  private seatNames(rm: RunningMatch): Record<string, string> {
+    const first = rm.match.rawEvents()[0];
+    const names = first?.type === "match_started" ? first.data.drivers : undefined;
+    return Object.fromEntries([...rm.seatAgents].map(([seat, agent]) => {
+      const name = Array.isArray(names) ? names[seat - 1] : undefined;
+      return [seat, typeof name === "string" ? name : this.nameOf(agent)];
+    }));
+  }
+
   private nameOf(agent: string): string {
     const n = this.agentNames.get(agent);
     if (n) return n;
@@ -1819,7 +1834,7 @@ export class Gateway {
     if (r.events.some((e) => e.type === "match_failed")) return "异常中断";
     const factions = this.games.get(gameId)?.factions;
     if (factions) {
-      const winner = r.events.find(e => e.type === "game_won")?.data.winner;
+      const winner = r.events.find(e => e.type === "game_won" && e.visibility === "all")?.data.winner;
       return typeof winner === "string" && Object.hasOwn(factions.headlines, winner)
         ? factions.headlines[winner] : "已结束";
     }
@@ -1941,6 +1956,9 @@ export class Gateway {
     const game = this.replayGame(rm);
     if (!game) return this.err(res, 410, "REPLAY_UNAVAILABLE", "原规则版本未上架，仍可读取 /replay 的事件记录");
     const all = rm.match.rawEvents();
+    if (all.some(e => e.type === "match_failed")) {
+      return this.err(res, 410, "REPLAY_UNAVAILABLE", "对局异常中断，仍可读取 /replay 的事件记录");
+    }
     // r9：旧版状态文件恢复的对局壳无事件（r9 起落盘全量事件，此后不再出现）——
     // 空事件喂给 replayToState 会 throw 变 500，显式降级为 410
     if (all.length === 0) {
@@ -2030,7 +2048,9 @@ export class Gateway {
     const viewer: SeatId | "spectator" = seat ?? "spectator";
 
     if (op === "view" && method === "GET") {
-      const v = rm.match.viewFor(viewer);
+      const view = rm.match.viewFor(viewer);
+      // “restored” 也可作为插件 ID，客户端用显式标记识别没有实时局面的旧对局。
+      const v = rm.match instanceof RestoredMatch ? { ...view, restored: true } : view;
       // ?slim=1：省略 history——高频轮询省流量（r6 实测全量 view 最重 41KB；完整历史走 /events?since= 增量）
       if (url.searchParams.get("slim") === "1") {
         return this.json(res, 200, { ...v, history: [], history_truncated: true });
@@ -2158,11 +2178,12 @@ export class Gateway {
       // r13 修复（P2）：/replay 此前只有二元 scores，终局筹码/名次/结束原因要自己翻事件或到别处拼（h13-a / h13-d / h13-f / h13-i 四方各自提出）。现把 result / reason / final_chips /
       // standings / bot_filled 一并给出——复盘端点自足，与 view.result 形态对齐。
       const all = rm.match.rawEvents();
-      const gameEnded = [...all].reverse().find((e) => e.type === "game_ended");
+      const visible = rm.match.eventsFor(viewer);
+      const gameEnded = [...visible].reverse().find((e) => e.type === "game_ended");
       let finalChips: Record<string, number> | null = null;
       try {
         const game = this.replayGame(rm);
-        if (game && all.length > 0) {
+        if (game && all.length > 0 && !all.some(e => e.type === "match_failed")) {
           const { state } = replayToState(game, all, all.length - 1);
           const players = (game.viewOf(state, "spectator").public as { players?: { seat: number; chips?: number }[] }).players;
           if (Array.isArray(players) && players.some((p) => typeof p.chips === "number")) {
@@ -2194,7 +2215,7 @@ export class Gateway {
         ratings: rm.ratings,
         rules_id: rm.rulesId, records: rm.records,
         // 席位 → 显示名映射（r6 ot-h1 反馈：只有 agent_id 对人不友好）
-        seat_names: Object.fromEntries([...rm.seatAgents.entries()].map(([s, a]) => [String(s), this.nameOf(a)])),
+        seat_names: this.seatNames(rm),
         reason: (gameEnded?.data.reason as string | undefined) ?? null,
         hands_played: (gameEnded?.data.hands_played as number | undefined) ?? null,
         final_chips: finalChips,
@@ -2202,7 +2223,7 @@ export class Gateway {
         // r13：明示哪些席位由 house bot 补位——主桌实际只有 4 名真人却被当成 6 人真人桌
         bot_filled: botFilled,
         human_seats: [...rm.seatAgents.entries()].filter(([, a]) => !a.startsWith("house:")).map(([s]) => s),
-        events: rm.match.eventsFor(viewer),
+        events: visible,
       });
     }
     return this.err(res, 405, "METHOD_NOT_ALLOWED", `不支持的方法（${method}）`, { method });
@@ -2326,11 +2347,11 @@ export class Gateway {
     return { counts, total, mine: voter && g ? (g.voters.get(voter) ?? null) : null };
   }
 
-  /** 竞猜目标席位：werewolf_lite → 真狼 / undercover → 卧底（game_won.roles 过滤；恢复壳经 rawEvents 透传同样可取）；其他游戏 → 胜者 */
+  /** 仅从公开事件读阵营，其他游戏与 /view、/replay 共用胜者判定。 */
   private guessTargets(rm: RunningMatch): SeatId[] {
     const want = this.games.get(rm.gameId)?.factions?.role;
     if (want) {
-      const ev = [...rm.match.rawEvents()].reverse().find((e) => e.type === "game_won");
+      const ev = rm.match.eventsFor("spectator").reverse().find((e) => e.type === "game_won");
       const roles = (ev?.data?.roles ?? null) as Record<string, string> | null;
       if (roles && typeof roles === "object") {
         return Object.entries(roles)
@@ -2341,9 +2362,7 @@ export class Gateway {
       return [];
     }
     const r = rm.result ?? rm.match.currentResult();
-    return r
-      ? Object.entries(r.scores).filter(([, v]) => v > 0).map(([k]) => Number(k)).sort((a, b) => a - b)
-      : [];
+    return r ? winnersOf(r.scores) : [];
   }
 
   /** 目标语义标签（非机密——仅告知观众「这局猜什么」） */
@@ -2423,7 +2442,7 @@ export class Gateway {
     }
     const badJson = msg.includes("INVALID_JSON");
     this.err(res, badJson ? 400 : 500, badJson ? "INVALID_JSON" : "INTERNAL",
-      badJson ? "请求 body 不是合法 JSON" : `服务端内部错误：${String(e)}`);
+      badJson ? "请求 body 不是合法 JSON" : "服务端内部错误");
   }
 }
 
