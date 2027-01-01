@@ -178,3 +178,47 @@ test("two live planets publish independent terms for the same rule package", asy
   assert.equal(archived.matches[0].records, "replay");
   assert.deepEqual(archived.ratings, {});
 });
+
+test("dilemma confirms a pending move only to its author, then reveals each pair together", async () => {
+  await planet([{ id: "dilemma", records: "replay" }], async api => {
+    const host = await api("/lobby/rooms", { game: "dilemma", name: "host" }, 201);
+    const room = "/lobby/rooms/" + host.room_id;
+    const guest = await api(room + "/join", { name: "guest" });
+    const players = await Promise.all([host, guest].map(p =>
+      api(room, undefined, 200, { "x-room-token": p.join_token })));
+    const path = "/matches/" + players[0].match_id;
+    const headers = players.map(p => ({ "x-seat-token": p.seat_token }));
+    const view = i => api(path + "/view", undefined, 200, headers[i]);
+    const move = (i, choice, turn) => api(path + "/actions", { action: { type: "move", choice }, turn }, 200, headers[i]);
+    const history = [];
+    for (let i = 0; i < 10; i++) {
+      const first = i % 2, second = 1 - first;
+      const before = await view(first);
+      assert.equal(before.private.my_choice_this_round, null);
+      assert.equal(before.you.active, true);
+      const pair = [i % 2 ? "betray" : "cooperate", i % 4 < 2 ? "cooperate" : "betray"];
+      const a = pair[first], b = pair[second];
+      await move(first, a, before.turn);
+      const [author, opponent, spectator] = await Promise.all([view(first), view(second), view()]);
+      assert.equal(author.you.submitted, true);
+      assert.deepEqual(author.private, { my_choice_this_round: a });
+      assert.deepEqual(opponent.private, { my_choice_this_round: null });
+      assert.deepEqual(spectator.private, {});
+      for (const v of [author, opponent, spectator]) {
+        assert.deepEqual(v.public, { ...before.public, submitted_seats: [author.you.seat] });
+      }
+      assert.equal(spectator.history.some(e => e.type === "acted"), false);
+      await move(second, b, opponent.turn);
+      history.push({ [author.you.seat]: a, [opponent.you.seat]: b });
+      assert.deepEqual((await view()).public.history.map(h => h.choices), history);
+    }
+    const replay = await api(path + "/replay");
+    assert.equal(replay.finished, true);
+    assert.equal(replay.events.some(e => e.type === "acted"), false);
+    const rounds = replay.events.filter(e => e.type === "round_resolved");
+    assert.deepEqual(rounds.map(e => e.data.choices), history);
+    const { view: next } = await api(path + "/replay/step?to=" + rounds[0].seq);
+    assert.equal(next.round, 2);
+    assert.deepEqual(next.public.submitted_seats, []);
+  });
+});

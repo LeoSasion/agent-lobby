@@ -24,7 +24,7 @@ async function fixtures(t) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, "games.json");
   async function install(packages) {
-    const games = [{ id: "dilemma" }];
+    const games = [{ id: "othello" }];
     for (const [id, source] of Object.entries(packages)) {
       await writeFile(join(dir, id + ".mjs"), source.replace('"star_race"', JSON.stringify(id)));
       games.push({ id, module: "./" + id + ".mjs", version: "1.0.0", records: "ranked" });
@@ -137,7 +137,7 @@ test("a failing plugin cannot stall other games or earn local ratings", { timeou
   });
   for (const game of ["busy", "oversized", "crash"]) {
     const [failed, native, installed, listing] = await Promise.all([
-      runBots(game), runBots("dilemma"), runBots("star_race"), api("/games"),
+      runBots(game), runBots("othello"), runBots("star_race"), api("/games"),
     ]);
     assert.equal(listing.games.length, 5);
     assert.equal(native.replay.events.at(-1).type, "match_ended");
@@ -393,7 +393,7 @@ test("a full plugin leaves waiting seats intact and frees capacity before the ne
   assert.equal(second.status, "waiting");
   assert.equal(second.position, 2);
   assert.equal(gw.matches.size, players.length);
-  assert.equal((await runBots("dilemma")).replay.events.at(-1).type, "match_ended");
+  assert.equal((await runBots("othello")).replay.events.at(-1).type, "match_ended");
   const release = async match => {
     match.stop();
     const until = Date.now() + 10000;

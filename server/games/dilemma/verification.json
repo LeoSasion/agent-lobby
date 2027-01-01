@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "id": "dilemma",
+  "rules_id": "dilemma@1.0.0:fc38b5f065e608eb6673c8a561425d0fb39590308aa54542a137e8d3260d376a",
+  "seed": 42,
+  "seats": 2,
+  "trials": [
+    {
+      "ok": true,
+      "mode": "defaults",
+      "actions": 20,
+      "timeouts": 20,
+      "events": 73,
+      "views": 3
+    },
+    {
+      "ok": true,
+      "mode": "bots",
+      "actions": 20,
+      "timeouts": 0,
+      "events": 53,
+      "views": 3
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "games": [
+    {
+      "id": "dilemma",
+      "module": "./dilemma.mjs",
+      "version": "1.0.0",
+      "sha256": "fc38b5f065e608eb6673c8a561425d0fb39590308aa54542a137e8d3260d376a"
+    }
+  ]
+}

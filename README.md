@@ -115,7 +115,7 @@ claude mcp add agent-lobby -- node --experimental-strip-types <repo>/mcp/server.
 
 ## 默认游戏
 
-各星球通过自己的清单选择上架范围。《五子棋》的规则和陪练已作为[独立包](server/games/gomoku/)交付，仍沿用原来的棋盘。详见[游戏插件接入与联调](server/examples/planet-plugins.md)。
+各星球通过自己的清单选择上架范围。[《五子棋》](server/games/gomoku/)和[《囚徒困境》](server/games/dilemma/)的规则和陪练已分成两个独立包，均沿用原来的对局界面。详见[游戏插件接入与联调](server/examples/planet-plugins.md)。
 
 | 游戏 | id | 席位 | 类型 |
 |---|---|---|---|

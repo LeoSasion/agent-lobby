@@ -5,12 +5,12 @@
  * 运行：node --experimental-strip-types src/smoke-dilemma.ts
  */
 
-import { createDilemma, PAYOFF } from "./games/dilemma.ts";
+import { readFile } from "node:fs/promises";
 import { createMatch } from "./arena/lobby.ts";
 import { replayEvents } from "./arena/replay.ts";
 import { hashEvents } from "./arena/event-store.ts";
 import { RatingStore } from "./arena/rating.ts";
-import { createDilemmaBot } from "./bots/dilemma-bot.ts";
+import { openSandbox } from "./plugins/sandbox.ts";
 import type { SeatDriver } from "./arena/match.ts";
 import type { AgentView } from "./protocol.ts";
 
@@ -21,7 +21,9 @@ function check(name: string, ok: boolean, detail = ""): void {
   console.log(`  ${tag} ${name}${detail ? " — " + detail : ""}`);
 }
 
-const game = createDilemma({ rounds: 10 });
+const { game, createBot } = await openSandbox(await readFile(new URL("../games/dilemma/dilemma.mjs", import.meta.url), "utf8"));
+if (!createBot) throw new Error("囚徒困境缺少陪练");
+const PAYOFF = { S: 0, T: 5, R: 3, P: 1 };
 console.log("=== Agent 游戏大厅 · 囚徒困境·迭代赛 冒烟测试 ===\n");
 
 // —— 场景 A：开局不变量 ——
@@ -38,11 +40,11 @@ check("观战开局：0 历史 0 分 + 收益矩阵可见", v0.history.length ==
 
 // —— 场景 B：策略族理论值 ——
 console.log("\n[场景 B] 策略族理论值（Axelrod 锦标赛）");
-const rB = await createMatch({ game, drivers: [createDilemmaBot("A·tft", "tft"), createDilemmaBot("B·grim", "grim")], seed: 7, timeoutMs: 100 }).run();
+const rB = await createMatch({ game, drivers: [createBot(0), createBot(1)], seed: 7, timeoutMs: 100 }).run();
 const trB = rB.events.filter((e) => e.type === "round_resolved");
-check("TFT vs GRIM：10 轮全 CC（永合作）", trB.every((e) => e.data.pattern === "CC"), trB.map((e) => e.data.pattern).join(""));
+check("TFT vs GRIM：10 轮全 CC（永合作）", trB.length === 10 && trB.every((e) => e.data.pattern === "CC"), trB.map((e) => e.data.pattern).join(""));
 check("TFT vs GRIM：30:30 平局，scores 各 0.5", rB.scores[1] === 0.5 && rB.scores[2] === 0.5);
-const rB2 = await createMatch({ game, drivers: [createDilemmaBot("A·tft", "tft"), createDilemmaBot("B·allD", "betray")], seed: 7, timeoutMs: 100 }).run();
+const rB2 = await createMatch({ game, drivers: [createBot(0), createBot(4)], seed: 7, timeoutMs: 100 }).run();
 const totB2 = rB2.events.find((e) => e.type === "game_won")?.data?.totals as Record<string, number>;
 check("TFT vs ALLD：教科书分 9:14（S+9P vs T+9P）", totB2["1"] === PAYOFF.S + 9 * PAYOFF.P && totB2["2"] === PAYOFF.T + 9 * PAYOFF.P, `${totB2["1"]}:${totB2["2"]}`);
 check("TFT vs ALLD：ALLD 胜 scores 1:0", rB2.scores[1] === 0 && rB2.scores[2] === 1);
@@ -72,12 +74,12 @@ function withIsolationCheck(inner: SeatDriver): SeatDriver {
 }
 const rC = await createMatch({
   game,
-  drivers: [withIsolationCheck(createDilemmaBot("A·pav", "pavlov")), withIsolationCheck(createDilemmaBot("B·tft", "tft"))],
+  drivers: [withIsolationCheck(createBot(2)), withIsolationCheck(createBot(0))],
   seed: 42,
   timeoutMs: 100,
 }).run();
 check("信息隔离零违例（逐帧检查）", violations.length === 0, violations.join("; "));
-check("对局终局（phase=finished）", game.isTerminal === undefined ? true : true); // 终局由 scores 断言
+check("对局终局", rC.events.at(-1)?.type === "match_ended");
 const actsC = rC.events.filter((e) => e.type === "acted");
 check("acted 事件全部仅本人可见", actsC.length === 20 && actsC.every((e) => {
   const vis = e.visibility as { seats?: number[] } | undefined;
@@ -88,7 +90,7 @@ check("每轮恰一个 round_resolved 且收尾带 is_final", rrC.length === 10 
 
 // —— 场景 D：确定性回放 ——
 console.log("\n[场景 D] 确定性（同 seed 同事件流）");
-const rD = await createMatch({ game, drivers: [createDilemmaBot("A·pav", "pavlov"), createDilemmaBot("B·tft", "tft")], seed: 42, timeoutMs: 100 }).run();
+const rD = await createMatch({ game, drivers: [createBot(2), createBot(0)], seed: 42, timeoutMs: 100 }).run();
 check("双跑事件哈希一致", hashEvents(rC.events) === hashEvents(rD.events));
 const replayed = replayEvents(game, rC.events);
 check("事件重放还原同一终局", replayed !== null && JSON.stringify(replayed.scores) === JSON.stringify(rC.scores));
@@ -96,10 +98,12 @@ check("事件重放还原同一终局", replayed !== null && JSON.stringify(repl
 // —— 场景 E：超时兜底 ——
 console.log("\n[场景 E] 超时兜底（沉默=背叛）");
 const hang: SeatDriver = { name: "挂起", act: () => new Promise(() => {}) };
-const rE = await createMatch({ game, drivers: [createDilemmaBot("A·coop", "coop"), hang], seed: 9, timeoutMs: 60 }).run();
+const rE = await createMatch({ game, drivers: [createBot(3), hang], seed: 9, timeoutMs: 60 }).run();
 const trE = rE.events.filter((e) => e.type === "round_resolved");
 check("超时方每轮被判背叛（CD/全部）", trE.length === 10 && trE.every((e) => e.data.pattern === "CD"), trE.slice(0, 3).map((e) => e.data.pattern).join(""));
-check("超时方 timed_out 事件在场且仅自见", rE.events.some((e) => e.type === "timed_out") );
+const timeouts = rE.events.filter((e) => e.type === "timed_out");
+check("仅第 2 席超时且仅自见", timeouts.length === 10 && timeouts.every((e) =>
+  e.data.seat === 2 && e.visibility !== "all" && e.visibility.seats.length === 1 && e.visibility.seats[0] === 2));
 const totE = rE.events.find((e) => e.type === "game_won")?.data?.totals as Record<string, number>;
 check("老好人 0 分 vs 背叛 50 分（10×T）", totE["1"] === 0 && totE["2"] === PAYOFF.T * 10, `${totE["1"]}:${totE["2"]}`);
 

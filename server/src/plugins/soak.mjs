@@ -36,7 +36,7 @@ async function prepare(root) {
   await writeFile(path, JSON.stringify({ games: [
     { id: "star_race", module: "./race.mjs", version: "1.0.0" },
     { id: "broken", module: "./broken.mjs", version: "1.0.0" },
-    { id: "dilemma" },
+    { id: "othello" },
   ] }));
   return loadCatalog(path);
 }

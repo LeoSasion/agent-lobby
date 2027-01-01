@@ -5303,7 +5303,7 @@ function renderDilemma(v, box, interactive) {
     ${spark}
     <div class="dm-track-wrap"><div class="eyebrow" style="letter-spacing:.3em;font-size:9px;color:var(--dim)">轮 次 轨 迹</div>${track}</div>
   </div>`;
-  if (myChoice) html += `<div class="priv-row"><span class="lab">本轮已提交</span><span class="dm-b ${myChoice === "betray" ? "bt" : "cp"}" style="font-size:12px">${myChoice === "betray" ? "叛 叛" : "合 作"}</span><span class="kv" style="color:var(--dim)">等待对手与结算揭晓</span></div>`;
+  if (myChoice) html += `<div class="priv-row"><span class="lab">本轮已提交</span><span class="dm-b ${myChoice === "betray" ? "bt" : "cp"}" style="font-size:12px">${myChoice === "betray" ? "背叛" : "合作"}</span><span class="kv" style="color:var(--dim)">等待对手与结算揭晓</span></div>`;
   if (interactive) {
     box.innerHTML = html + `<div class="act-area"></div>`;
     renderActions(v, box.querySelector(".act-area"));
@@ -5618,8 +5618,7 @@ function renderActions(v, box) {
     if (move) html += `<div class="arow"><span class="dlab">本轮抉择</span>` +
       `<button class="btn" style="border-color:var(--grn)" onclick="act({type:'move',choice:'cooperate'})">合 作</button>` +
       `<button class="btn ghost" style="border-color:var(--amb);color:var(--amb)" onclick="act({type:'move',choice:'betray'})">背 叛</button>` +
-      `<span class="dlab">合作 3 分起 · 背叛最多 5 分——但对方也在想同一件事</span></div>`;
-    if (v.private && v.private.my_choice_this_round) html += `<div class="kv" style="color:var(--dim)">已提交（${v.private.my_choice_this_round === "betray" ? "背叛" : "合作"}），等待对手与结算</div>`;
+      `<span class="dlab">双方提交后一起揭晓，得分见上方收益表</span></div>`;
   }
   box.innerHTML = html || `<div class="kv">…</div>`;
 }

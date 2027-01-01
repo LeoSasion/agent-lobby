@@ -14,7 +14,7 @@ import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { Gateway } from "../server/src/gateway/http.ts";
-import { createLiarsDice } from "../server/src/games/liars-dice.ts";
+import { loadCatalog } from "../server/src/plugins/catalog.ts";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail = ""): void {
@@ -27,21 +27,9 @@ const serverPath = fileURLToPath(new URL("./server.ts", import.meta.url));
 const statePath = join(tmpdir(), `arena-mcp-${randomUUID()}.json`);
 
 // 自起网关：独立端口，状态文件放 tmpdir（不污染 mcp 目录，也不进 git）
-import { createOthello } from "../server/src/games/othello.ts";
-import { createWerewolfLite } from "../server/src/games/werewolf-lite.ts";
-import { createHoldemLite } from "../server/src/games/holdem-lite.ts";
-import { createDilemma } from "../server/src/games/dilemma.ts";
-import { createUndercover } from "../server/src/games/undercover.ts";
-
 const GW_PORT = 18815;
 const GW_URL = `http://127.0.0.1:${GW_PORT}`;
-const g = new Gateway(join(tmpdir(), `arena-mcp-smoke-${process.pid}.json`));
-g.registerGame(createLiarsDice());
-g.registerGame(createOthello());
-g.registerGame(createWerewolfLite());
-g.registerGame(createHoldemLite());
-g.registerGame(createDilemma());
-g.registerGame(createUndercover());
+const g = new Gateway(join(tmpdir(), `arena-mcp-smoke-${process.pid}.json`), { catalog: await loadCatalog() });
 g.listen(GW_PORT);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -120,7 +108,7 @@ check(
 );
 
 const games = await tool("arena_games");
-check("arena_games 返回游戏目录", games.includes("liars_dice") && games.includes("werewolf_lite"));
+check("arena_games 返回游戏目录", games.includes("liars_dice") && games.includes("werewolf_lite") && games.includes("dilemma"));
 
 const queueText = await tool("arena_queue", { game: "liars_dice", seats: 3 });
 check("arena_queue 进入等待队列", queueText.includes("已进入匹配队列"), queueText.slice(0, 60));

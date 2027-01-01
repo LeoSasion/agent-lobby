@@ -10,6 +10,8 @@
 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadCatalog } from "./plugins/catalog.ts";
 import { Gateway } from "./gateway/http.ts";
 
 const PORT = 18814;
@@ -23,8 +25,8 @@ function check(name: string, ok: boolean, detail = ""): void {
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const g = new Gateway(join(tmpdir(), `arena-turn-smoke-${process.pid}.json`));
-g.registerGame((await import("./games/dilemma.ts")).createDilemma());
+const catalog = await loadCatalog(fileURLToPath(new URL("../games/dilemma/games.json", import.meta.url)));
+const g = new Gateway(join(tmpdir(), `arena-turn-smoke-${process.pid}.json`), { catalog });
 g.listen(PORT);
 
 interface Resp {
@@ -103,12 +105,20 @@ async function main(): Promise<void> {
       `status=${gapFresh.status} applied=${gapFresh.body.applied}`);
   }
 
-  // 等对局自然终局（house bot 另一席自动打完），避免残留进行中对局
+  // 手动席继续提交，确认走完全部 10 轮。
+  let finished = false;
   for (let i = 0; i < 100; i++) {
-    const v = await get(`/matches/${matchId}/view`, tok);
-    if (v.body.phase === "finished" || v.body.result) break;
-    await sleep(100);
+    const { body } = await get(`/matches/${matchId}/view`, tok);
+    if (body.phase === "finished" || body.result) {
+      finished = body.round === 10;
+      break;
+    }
+    if ((body.you as { active?: boolean })?.active) {
+      await post(`/matches/${matchId}/actions`, { action: { type: "move", choice: "cooperate" }, turn: body.turn }, tok);
+    } else await sleep(100);
   }
+  check("双人对局完成 10 轮", finished);
+  await g.close();
 
   console.log(`\n=== 结果：${failed === 0 ? "全部通过" : failed + " 项失败"} ===`);
   process.exitCode = failed === 0 ? 0 : 1;

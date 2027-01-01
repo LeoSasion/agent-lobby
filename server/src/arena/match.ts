@@ -73,6 +73,7 @@ export function composeAgentView(opts: {
   turn?: number;
   /** 本相位已提交（含超时默认）的座位——viewOf ctx 的数据源（r7：day_vote votes_cast 曾因读 s.votes 恒空） */
   submittedSeats?: SeatId[];
+  ownAction?: Action;
   result?: {
     scores: Record<SeatId, number>;
     winners: SeatId[];
@@ -83,7 +84,10 @@ export function composeAgentView(opts: {
   const snap = opts.game.viewOf(
     opts.state,
     opts.viewer,
-    opts.submittedSeats ? { submittedSeats: opts.submittedSeats } : undefined,
+    opts.submittedSeats ? {
+      submittedSeats: opts.submittedSeats,
+      ...(opts.ownAction && { ownAction: structuredClone(opts.ownAction) }),
+    } : undefined,
   );
   const active = opts.finished ? [] : opts.game.activeSeats(opts.state);
   // 显式收窄：typeof === "number" 才能让 TS 把席位当 SeatId 用（isSeat 布尔无法收窄 opts.viewer）
@@ -364,6 +368,7 @@ export class Match {
       finished: this.finished,
       deadlineMs: this.turnDeadline,
       youSubmitted: viewer !== "spectator" && this.received.has(viewer),
+      ownAction: viewer === "spectator" ? undefined : this.received.get(viewer),
       // 决策令牌：本视图对应的可提交回合（step 内 = 当前步；间隙 = 下一步）
       turn: this.consumeTurn,
       // 相位提交进度（公开相位派生信息的唯一正确数据源）：received 是实时缓冲，

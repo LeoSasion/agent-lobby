@@ -40,10 +40,10 @@ test("the compatibility catalog has the original order, bots and local leaderboa
   ]);
   for (const p of catalog) {
     assert.equal(p.records, "ranked");
-    if (p.game.meta.id === "gomoku") {
+    if (["gomoku", "dilemma"].includes(p.game.meta.id)) {
       assert.equal(p.source, "installed");
       assert.ok(isInstalled(p.game));
-      assert.match(p.rulesId, /^gomoku@1\.0\.0:[0-9a-f]{64}$/);
+      assert.match(p.rulesId, /^(?:gomoku|dilemma)@1\.0\.0:[0-9a-f]{64}$/);
     } else {
       assert.equal(p.rulesId, p.game.meta.id);
     }
@@ -52,26 +52,28 @@ test("the compatibility catalog has the original order, bots and local leaderboa
   assert.throws(() => houseBotsFor("unknown", 1), /No house bot/);
 });
 
-test("Gomoku uses the same isolated package by ID and by file, with station-local settings", async t => {
-  const f = await files(t);
-  const [shipped] = await f.load([{ id: "gomoku", records: "replay" }]);
-  const dir = new URL("../../games/gomoku/", import.meta.url);
-  const report = JSON.parse(await readFile(new URL("verification.json", dir), "utf8"));
-  const [standalone] = await loadCatalog(fileURLToPath(new URL("games.json", dir)));
-  assert.equal(shipped.rulesId, report.rules_id);
-  assert.equal(standalone.rulesId, shipped.rulesId);
-  assert.equal(shipped.records, "replay");
-  assert.equal(standalone.records, "session");
-  assert.ok(isInstalled(shipped.game) && isInstalled(standalone.game));
-  const gw = new Gateway(f.state, { catalog: [shipped] });
-  t.after(() => gw.close());
-  await gw.ready;
-  const rm = await settled(gw, gw.startBotMatch("gomoku"));
-  assert.equal(rm.result.events.at(-1).type, "match_ended");
-  assert.ok(!rm.result.events.some(e => e.type === "timed_out"));
-  assert.ok(rm.result.events.some(e => e.type === "game_won"));
-  assert.equal(rm.ratings, null);
-});
+for (const id of ["gomoku", "dilemma"]) {
+  test(`${id} uses the same isolated package by ID and by file, with station-local settings`, async t => {
+    const f = await files(t);
+    const [shipped] = await f.load([{ id, records: "replay" }]);
+    const dir = new URL(`../../games/${id}/`, import.meta.url);
+    const report = JSON.parse(await readFile(new URL("verification.json", dir), "utf8"));
+    const [standalone] = await loadCatalog(fileURLToPath(new URL("games.json", dir)));
+    assert.equal(shipped.rulesId, report.rules_id);
+    assert.equal(standalone.rulesId, shipped.rulesId);
+    assert.equal(shipped.records, "replay");
+    assert.equal(standalone.records, "session");
+    assert.ok(isInstalled(shipped.game) && isInstalled(standalone.game));
+    const gw = new Gateway(f.state, { catalog: [shipped] });
+    t.after(() => gw.close());
+    await gw.ready;
+    const rm = await settled(gw, gw.startBotMatch(id));
+    assert.equal(rm.result.events.at(-1).type, "match_ended");
+    assert.ok(!rm.result.events.some(e => e.type === "timed_out"));
+    assert.ok(rm.result.events.some(e => e.type === "game_won"));
+    assert.equal(rm.ratings, null);
+  });
+}
 
 test("a bad list cannot silently expand the catalog or override a native game", async t => {
   const f = await files(t);

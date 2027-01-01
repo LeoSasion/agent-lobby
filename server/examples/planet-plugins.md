@@ -52,6 +52,16 @@ mkdir -p ../data/gomoku
 ARENA_GAME_CATALOG=games/gomoku/games.json ARENA_DATA_FILE=../data/gomoku/arena-state.json PORT=8789 npm start
 ```
 
+## 独立包《囚徒困境》
+
+星球清单中保留 `{"id":"dilemma"}` 即可加载随服务端分发的[规则与陪练](../games/dilemma/dilemma.mjs)。也可单独复制[交付目录](../games/dilemma/)，使用[包内清单](../games/dilemma/games.json)。在 `server/` 下运行以下命令核对[验收报告](../games/dilemma/verification.json)。
+
+```sh
+npm run verify:game -- games/dilemma/games.json dilemma --seed 42 --seats 2
+```
+
+两人每轮同时选择。裁判收齐前，`viewOf` 可从 `ctx.ownAction` 读取当前席位已提交的动作副本，仅用于本人私有视图。本游戏在 `private.my_choice_this_round` 显示该选择，公开视图只更新已提交的席位。收齐后由 `round_resolved` 一起公开双方选择与收益。
+
 ## 安装包的运行边界
 
 内置游戏沿用原有执行方式。清单中带 `module` 的游戏由独立进程执行。启动检查、每一场对局和每一次逐步回放都使用新的进程。即使游戏 ID 相同，两个房间也不共享模块变量。检查成功后，网关保留已经核对摘要的文件内容。替换磁盘文件不会改变正在提供的规则版本。
@@ -85,7 +95,7 @@ PORT=8788 npm start
 
 访问两个站点的 `GET /api/v1/games` 可核对实际清单。第二个站点不能为未上架游戏开房、匹配或快速开局。两个进程不要共用状态文件或备份。向其他站点提供服务时还要按已有网关说明配置对外地址。
 
-- 显式设置 `{"games":[]}` 即空目录。完全不设置 `ARENA_GAME_CATALOG` 时启用默认 15 款游戏、本地排名及暖场，其中 14 款内置，另有《五子棋》独立包。清单出错时启动失败，不回退到全量目录。
+- 显式设置 `{"games":[]}` 即空目录。完全不设置 `ARENA_GAME_CATALOG` 时启用默认 15 款游戏、本地排名及暖场，其中 13 款内置，《五子棋》和《囚徒困境》分别使用独立包。清单出错时启动失败，不回退到全量目录。
 - 随站分发的游戏只需提供 `id`，可用名称见 [builtins.ts](../src/plugins/builtins.ts) 中的 `defaultIds`。自行安装时还须提供以 `./` 开头的单文件 `.mjs` 路径和与包相同的 `version`。同一目录中的 ID 唯一，`builtinIds` 中的 ID 仍为内置游戏保留。
 - 可选 `sha256` 固定入口文件的原始字节。请对照作者通过可信渠道提供的值。换行、注释等变化也会改变摘要。普通与签名房间目录只传递房间和入局信息，不从远端取回或安装代码。
 - `warmup` 默认关闭。打开时游戏需要提供 `createBot`，网关启动后安排临时表演局。

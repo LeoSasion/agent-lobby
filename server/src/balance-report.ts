@@ -13,7 +13,7 @@ import { createLiarsDice } from "./games/liars-dice.ts";
 import { createOthello } from "./games/othello.ts";
 import { createWerewolfLite } from "./games/werewolf-lite.ts";
 import { createHoldemLite } from "./games/holdem-lite.ts";
-import { createDilemma } from "./games/dilemma.ts";
+import { readFile } from "node:fs/promises";
 import { createUndercover } from "./games/undercover.ts";
 import { createAuction } from "./games/auction.ts";
 import { createTurtleSoup } from "./games/turtle-soup.ts";
@@ -28,7 +28,7 @@ import { createRuleBot, createHangingBot } from "./bots/rule-bot.ts";
 import { createOthelloBot } from "./bots/othello-bot.ts";
 import { createWerewolfBot } from "./bots/werewolf-bot.ts";
 import { createHoldemBot } from "./bots/holdem-bot.ts";
-import { createDilemmaBot } from "./bots/dilemma-bot.ts";
+import { openSandbox } from "./plugins/sandbox.ts";
 import { createUndercoverBot } from "./bots/undercover-bot.ts";
 import { createAuctionBot } from "./bots/auction-bot.ts";
 import { createTurtleBot } from "./bots/turtle-bot.ts";
@@ -198,13 +198,14 @@ if (holdemMax > HOLDEM_GAMES * 0.55) console.log("  ⚠️ 某风格显著占优
 else console.log("  ✓ 风格差异在合理范围");
 
 // —— 囚徒困境：合作率与「背叛是否被惩罚」 ——
-// 设计意图：TFT 一旦被背叛就永久报复，AllD 永不改口 ⇒ 单方背叛（CD）只可能出现在第 1 轮。
+// 设计意图：TFT 先合作再模仿对手上轮行动，AllD 每轮都背叛 ⇒ 单方背叛（CD）只可能出现在第 1 轮。
 // 若 CD 分布在多轮，说明 TFT 的报复逻辑坏了 —— 这是本段唯一真能失败的不变量。
 console.log("\n[囚徒困境·迭代] 2 席 bot 对 bot（30 局）");
-const dilemmaEvents = await runBatch("总计", createDilemma(), () => [
-  createDilemmaBot("一报还一报", "tft"),
-  createDilemmaBot("永久背叛", "betray"),
-], DILEMMA_GAMES);
+const { game: dilemma, createBot: dilemmaBot } = await openSandbox(
+  await readFile(new URL("../games/dilemma/dilemma.mjs", import.meta.url), "utf8"),
+);
+if (!dilemmaBot) throw new Error("囚徒困境缺少陪练");
+const dilemmaEvents = await runBatch("总计", dilemma, () => [dilemmaBot(0), dilemmaBot(4)], DILEMMA_GAMES);
 let dCC = 0, dDD = 0, dCD = 0, dLateCD = 0;
 let dSeat1 = 0, dSeat2 = 0, dDraw = 0;
 for (const { events: evs } of dilemmaEvents) {

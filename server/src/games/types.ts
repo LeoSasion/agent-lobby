@@ -28,13 +28,15 @@ export interface GameSnapshot {
 }
 
 /**
- * 内核 → 游戏的视图组装上下文（r7：公开相位进度所需）。
+ * 内核 → 游戏的视图组装上下文。
  * submittedSeats = 本相位已提交动作的座位（含超时默认入账者，按提交顺序）。
- * 契约：仅可用于公开进度类派生信息（如 day_vote 的 votes_cast）；
+ * submittedSeats 仅可用于公开进度类派生信息（如 day_vote 的 votes_cast）；
  * 隐藏同时相位（如夜间）暴露提交进度会泄露行动者身份——游戏模块自行负责不越界。
  */
 export interface ViewContext {
   submittedSeats: SeatId[];
+  /** 当前席位已提交、尚未批量结算的动作副本。仅供本人私有视图使用。 */
+  ownAction?: Action;
 }
 
 export type ValidateResult = { ok: true } | { ok: false; error: string };

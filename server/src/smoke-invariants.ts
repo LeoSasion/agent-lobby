@@ -27,7 +27,7 @@ import { createHoldemLite } from "./games/holdem-lite.ts";
 import { createOthello } from "./games/othello.ts";
 import { createUndercover } from "./games/undercover.ts";
 import { createWerewolfLite } from "./games/werewolf-lite.ts";
-import { createDilemma } from "./games/dilemma.ts";
+import { openSandbox } from "./plugins/sandbox.ts";
 import { loadCatalog } from "./plugins/catalog.ts";
 import { runTrial } from "./plugins/isolated.ts";
 import { HttpSeatDriver } from "./gateway/http.ts";
@@ -162,8 +162,9 @@ check(
 
 /* ---------- 3. 视图与提交同源 ---------- */
 console.log("\n[3] you.active 严格等于「此刻提交会被接受」");
+const { game: dilemma } = await openSandbox(readFileSync(new URL("../games/dilemma/dilemma.mjs", import.meta.url), "utf8"));
 const dm = createMatch({
-  game: createDilemma({ rounds: 1 }),
+  game: dilemma,
   drivers: [
     {
       name: "先手",
@@ -172,9 +173,10 @@ const dm = createMatch({
       },
     },
     {
-      name: "挂起",
-      act: async () => {
-        await new Promise((r) => setTimeout(r, 400));
+      name: "后提交",
+      act: async (_v, submit) => {
+        await Promise.resolve();
+        submit({ type: "move", choice: "betray" });
       },
     },
   ],
@@ -190,6 +192,8 @@ check(
   `active=${meAfter.you.active} submitted=${meAfter.you.submitted} legal=${meAfter.legal_actions.length}`,
 );
 check("未提交的对手仍 active", otherAfter.you.active === true && otherAfter.legal_actions.length > 0);
+check("只有提交者可确认本轮选择", meAfter.private.my_choice_this_round === "cooperate"
+  && otherAfter.private.my_choice_this_round === null && Object.keys(dm.viewFor("spectator").private).length === 0);
 await dmRun;
 
 // 狼人杀夜间：密语（wolf_say）不写 nightActions，但本步已交 → 必须 active=false。
@@ -433,7 +437,7 @@ check("被拒后同一步的正确令牌仍可提交", probe.fresh?.ok === true,
 console.log("\n[10] 决策方式记分：reasoning 累计正确、旧数据兼容、零行动 rate 为 null");
 const rs10 = new RatingStore();
 const r10 = await createMatch({
-  game: createDilemma(),
+  game: dilemma,
   drivers: [
     { name: "reasoner", act: async (_v, submit) => { submit({ type: "move", choice: "cooperate" }, { reasoning: "每步都带推理" }); } },
     { name: "silent", act: async (_v, submit) => { submit({ type: "move", choice: "betray" }); } },
@@ -553,7 +557,6 @@ check("onclick 元素统一补键盘可达", html11.includes("function a11yButto
 console.log("\n[13] 网关边界：Webhook 回调 URL 校验 + 请求体上限");
 const PORT13 = 18821;
 const gw13 = new Gateway(join(tmpdir(), `arena-boundary-${process.pid}.json`));
-gw13.registerGame(createDilemma());
 await new Promise<void>((r) => gw13.listen(PORT13, () => r()));
 const post13 = async (path: string, body: unknown) => {
   const res = await fetch(`http://127.0.0.1:${PORT13}/api/v1${path}`, {

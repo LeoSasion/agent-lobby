@@ -47,12 +47,13 @@ test("a station snapshot preserves ordered listings and pins only the selected r
   await writeFile(join(src, "state.json"), "station-only");
   const report = await bundle(["游戏 副本"]);
   const out = join(dir, "游戏 副本");
-  assert.deepEqual((await readdir(out)).sort(), ["games.json", "second.mjs", "star_race.mjs"]);
+  assert.deepEqual((await readdir(out)).sort(), ["dilemma.mjs", "games.json", "second.mjs", "star_race.mjs"]);
   await writeFile(join(src, "local.mjs"), "changed");
   await rm(join(src, "nested/local.mjs"));
   const manifest = join(out, "games.json");
   const { games } = JSON.parse(await readFile(manifest, "utf8"));
-  for (const [entry, id, bytes] of [[games[0], "star_race", race], [games[2], "second", second]]) {
+  const dilemma = await readFile(new URL("../../games/dilemma/dilemma.mjs", import.meta.url));
+  for (const [entry, id, bytes] of [[games[0], "star_race", race], [games[2], "second", second], [games[3], "dilemma", dilemma]]) {
     assert.equal(entry.module, "./" + id + ".mjs");
     assert.equal(entry.sha256, digest(bytes));
     assert.deepEqual(await readFile(join(out, id + ".mjs")), bytes);
