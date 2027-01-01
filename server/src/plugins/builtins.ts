@@ -4,11 +4,14 @@ import type { GamePlugin } from "./types.ts";
 // Only shipped IDs can be resolved here. A station can omit unused packages.
 // Synchronous loading also supports legacy embedded Gateway.registerGame callers.
 const requireBuiltin = createRequire(import.meta.url);
-export const builtinIds: readonly string[] = [
+export const defaultIds: readonly string[] = [
   "liars_dice", "othello", "werewolf_lite", "holdem_lite", "dilemma",
   "undercover", "auction", "turtle_soup", "gomoku", "jungle_chess",
   "twenty_four", "blackjack", "idiom_chain", "feihualing", "banqi",
 ];
+
+// 随站点分发的独立包仍在默认目录中，但不再占用内置模块的保留 ID。
+export const builtinIds: readonly string[] = defaultIds.filter(id => id !== "gomoku");
 
 export function builtinGame(id: string): GamePlugin | undefined {
   if (!builtinIds.includes(id)) return undefined;

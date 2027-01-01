@@ -1,0 +1,10 @@
+{
+  "games": [
+    {
+      "id": "gomoku",
+      "module": "./gomoku.mjs",
+      "version": "1.0.0",
+      "sha256": "dc2d64ba3283126e4a2113e7dbb46061326729c0b9406776f8b898b024b38316"
+    }
+  ]
+}

@@ -24,20 +24,12 @@ import type { Match, SeatDriver } from "./arena/match.ts";
 import type { GameModule } from "./games/types.ts";
 import type { Action, AgentView, MatchEvent, SeatId, SubmitResult } from "./protocol.ts";
 import { createHoldemLite } from "./games/holdem-lite.ts";
-import { createLiarsDice } from "./games/liars-dice.ts";
 import { createOthello } from "./games/othello.ts";
 import { createUndercover } from "./games/undercover.ts";
 import { createWerewolfLite } from "./games/werewolf-lite.ts";
 import { createDilemma } from "./games/dilemma.ts";
-import { createAuction } from "./games/auction.ts";
-import { createTurtleSoup } from "./games/turtle-soup.ts";
-import { createGomoku } from "./games/gomoku.ts";
-import { createJungleChess } from "./games/jungle-chess.ts";
-import { createTwentyFour } from "./games/twenty-four.ts";
-import { createBlackjack } from "./games/blackjack.ts";
-import { createIdiomChain } from "./games/idiom-chain.ts";
-import { createFeihualing } from "./games/feihualing.ts";
-import { createBanqi } from "./games/banqi.ts";
+import { loadCatalog } from "./plugins/catalog.ts";
+import { runTrial } from "./plugins/isolated.ts";
 import { HttpSeatDriver } from "./gateway/http.ts";
 import { Gateway, reasoningRate } from "./gateway/http.ts";
 import { RatingStore } from "./arena/rating.ts";
@@ -359,16 +351,19 @@ check(
 // 用 events 过滤 action_rejected 会得到一个永远不会失败的假测试。
 console.log("\n[8] House Bot 契约：全游戏多 seed 零拒绝、零超时");
 const BOT_SEEDS = [11, 12, 13];
-const BOT_GAMES = [
-  createLiarsDice(), createOthello(), createDilemma(),
-  createUndercover(), createWerewolfLite(), createHoldemLite(), createAuction(), createTurtleSoup(), createGomoku(), createJungleChess(), createTwentyFour(), createBlackjack(), createIdiomChain(), createFeihualing(), createBanqi(),
-] as unknown as GameModule<unknown>[];
-for (const game of BOT_GAMES) {
+for (const { game, source, createBot } of await loadCatalog()) {
   const rejections: string[] = [];
   let timedOut = 0;
   for (const seed of BOT_SEEDS) {
+    // 安装包的陪练只能在规则进程内执行，使用开发者验收流程检查对局和重演。
+    if (source === "installed") {
+      const trial = await runTrial(game, { seed, seats: game.meta.minSeats, mode: "bots" });
+      if (trial.ok) timedOut += trial.timeouts;
+      else rejections.push(trial.issue);
+      continue;
+    }
     // 每局重建 driver：dilemma 的 grim 有跨轮记忆，复用实例会把上一局的状态带进来
-    const drivers: SeatDriver[] = houseBotsFor(game.meta.id, game.meta.minSeats).map((b) => {
+    const drivers: SeatDriver[] = houseBotsFor(game.meta.id, game.meta.minSeats, createBot).map((b) => {
       const d = b.driver;
       return {
         name: d.name,

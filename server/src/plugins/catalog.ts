@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { open, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
-import { builtinGame, builtinIds } from "./builtins.ts";
+import { fileURLToPath } from "node:url";
+import { builtinGame, builtinIds, defaultIds } from "./builtins.ts";
 import type { GamePlugin, ListedGame, Records } from "./types.ts";
 
 import { check, checkId, validatePlugin, version } from "./contract.ts";
@@ -35,7 +36,7 @@ function entry(value: unknown, seen: Set<string>) {
   check(typeof warmup === "boolean", id + " invalid warmup");
   check(records === "session" || records === "replay" || records === "ranked", id + " invalid records");
   if (file === undefined) {
-    check(builtinIds.includes(id), "unknown built-in " + id);
+    check(defaultIds.includes(id), "unknown built-in " + id);
     check(pin === undefined && sha256 === undefined, id + " built-in cannot override source");
   } else {
     check(!builtinIds.includes(id), id + " is reserved for a built-in");
@@ -70,6 +71,15 @@ async function readPackage(path: string): Promise<Buffer> {
 
 type Capture = (id: string, bytes: Buffer, pinned: boolean) => void;
 
+// 按 ID 上架时从随站交付的单游戏清单取得模块位置和版本。记录方式、暖场和文案仍由本站决定。
+async function shippedPackage(id: string) {
+  const root = await realpath(fileURLToPath(new URL(`../../games/${id}/`, import.meta.url)));
+  const manifest = JSON.parse(await readFile(resolve(root, "games.json"), "utf8"));
+  const pkg = entry(manifest.games?.[0], new Set());
+  check(manifest.games.length === 1 && pkg.id === id && pkg.file && pkg.sha256, "invalid shipped package " + id);
+  return { root, file: pkg.file, pin: pkg.pin, sha256: pkg.sha256 };
+}
+
 export async function loadCatalog(filename?: string, capture?: Capture): Promise<ListedGame[]> {
   return readCatalog(filename, undefined, capture);
 }
@@ -91,25 +101,29 @@ async function readCatalog(
   // never pair the manifest of one release with another release's modules.
   const root = legacy ? "" : await realpath(dirname(resolve(filename)));
   const config: unknown = legacy
-    ? { games: builtinIds.map(id => ({ id, records: "ranked", warmup: true })) }
+    ? { games: defaultIds.map(id => ({ id, records: "ranked", warmup: true })) }
     : JSON.parse(await readFile(resolve(root, basename(filename)), "utf8"));
   object(config, ["games"], "catalog");
   check(Array.isArray(config.games), "expected a games array");
   const seen = new Set<string>();
   const entries = config.games.map(value => entry(value, seen));
   const games: ListedGame[] = [];
-  for (const { id, file, pin, sha256, records, warmup, display } of entries) {
+  for (const item of entries) {
+    const { id, records, warmup, display } = item;
     if (selected !== undefined && selected !== id) continue;
     let plugin: GamePlugin;
     let rulesId: string;
-    if (file === undefined) {
+    const builtin = builtinIds.includes(id);
+    if (builtin) {
       plugin = builtinGame(id)!;
       validatePlugin(plugin, id);
       // Existing 1.0.0 match snapshots and Elo tables use unversioned keys.
       rulesId = plugin.version === "1.0.0" ? id : id + "@" + plugin.version;
     } else {
-      const path = await realpath(resolve(root, file));
-      const rel = relative(root, path);
+      const { root: base, file, pin, sha256 } = item.file === undefined
+        ? await shippedPackage(id) : { ...item, root, file: item.file };
+      const path = await realpath(resolve(base, file));
+      const rel = relative(base, path);
       check(!isAbsolute(rel) && rel.split(sep)[0] !== ".." && extname(path) === ".mjs",
         id + " module outside catalog directory");
       const bytes = await readPackage(path);
@@ -123,7 +137,7 @@ async function readCatalog(
       capture?.(id, bytes, sha256 !== undefined);
     }
     check(!warmup || plugin.createBot, id + " warmup needs createBot");
-    games.push({ ...plugin, source: file === undefined ? "builtin" : "installed", rulesId, records, warmup, display });
+    games.push({ ...plugin, source: builtin ? "builtin" : "installed", rulesId, records, warmup, display });
   }
   return games;
 }

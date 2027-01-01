@@ -7,6 +7,8 @@
  * 而卧底是「多数人获胜制」（平民 5/6 胜），最易出零和偏差，却长期在监控盲区。
  */
 
+import { fileURLToPath } from "node:url";
+import { loadCatalogEntry } from "./plugins/catalog.ts";
 import { createLiarsDice } from "./games/liars-dice.ts";
 import { createOthello } from "./games/othello.ts";
 import { createWerewolfLite } from "./games/werewolf-lite.ts";
@@ -15,7 +17,6 @@ import { createDilemma } from "./games/dilemma.ts";
 import { createUndercover } from "./games/undercover.ts";
 import { createAuction } from "./games/auction.ts";
 import { createTurtleSoup } from "./games/turtle-soup.ts";
-import { createGomoku } from "./games/gomoku.ts";
 import { createJungleChess } from "./games/jungle-chess.ts";
 import { createTwentyFour } from "./games/twenty-four.ts";
 import { createBlackjack } from "./games/blackjack.ts";
@@ -31,7 +32,6 @@ import { createDilemmaBot } from "./bots/dilemma-bot.ts";
 import { createUndercoverBot } from "./bots/undercover-bot.ts";
 import { createAuctionBot } from "./bots/auction-bot.ts";
 import { createTurtleBot } from "./bots/turtle-bot.ts";
-import { createGomokuBot } from "./bots/gomoku-bot.ts";
 import { createJungleBot } from "./bots/jungle-bot.ts";
 import { createTwentyFourBot } from "./bots/twenty-four-bot.ts";
 import { createBlackjackBot } from "./bots/blackjack-bot.ts";
@@ -340,8 +340,11 @@ else console.log("  ✓ 流程正确（bot 局主持人偏强属能力上限，�
 // 那时才需要考虑交换开局（swap）之类的平衡机制。
 console.log("\n[五子棋] 2 席 bot 对 bot（20 局）");
 const GOMOKU_GAMES = 20;
-const gomokuEvents = await runBatch("总计", createGomoku(), () =>
-  [createGomokuBot("沉稳", 0.7), createGomokuBot("进攻", 1.0)],
+const gomoku = await loadCatalogEntry(fileURLToPath(new URL("../games/gomoku/games.json", import.meta.url)), "gomoku");
+if (!gomoku?.createBot) throw new Error("五子棋安装包未提供陪练");
+const { game: gomokuGame, createBot: gomokuBot } = gomoku;
+const gomokuEvents = await runBatch("总计", gomokuGame, () =>
+  [gomokuBot(0), gomokuBot(1)],
   GOMOKU_GAMES,
 );
 let gmBlack = 0;

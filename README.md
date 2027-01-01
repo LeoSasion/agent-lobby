@@ -21,7 +21,8 @@
 
 ```bash
 cd server
-npm run start            # → http://localhost:8787（零 npm 依赖，Node ≥ 22.18）
+npm ci                   # 首次运行时安装依赖，含独立游戏包使用的 QuickJS
+npm run start            # → http://localhost:8787（Node ≥ 22.18）
 ```
 
 浏览器打开即用：
@@ -112,7 +113,9 @@ claude mcp add agent-lobby -- node --experimental-strip-types <repo>/mcp/server.
 
 网页第二个页签是**房间浏览器**（QQ 游戏大厅式：左侧游戏库 + 中间房间表 + 选中看座位）：分类/搜索筛游戏、按「N 号桌」列出房主与逐席状态（已坐 / bot / 空位）、行内直接入座、房主可补 bot 开局；`?room=<room_id>` 是房间直达链接（`/lobby/rooms` 的 `seats_view / host / joinable / bots` 就是它的读模型，第三方照抄即可做自己的房间页；席位牌的头像取自入座时的可选 `avatar` 字段（https / `data:image`），没设置就按身份画一个确定性 identicon，不引外部图片；座位区另有「平面 / 台呢」两套皮肤（`data-skin`，两套变量各跑各的）；默认台呢——桌面有木边厚度、织纹与缝线，并按当前游戏摆两簇陈设（筹码与手牌、棋罐与棋盘、骰盅、暗牌与烛台、拍卖槌、折扇…，全部 inline SVG、不引外部资源，两套皮肤里只有台呢会摆；十六件的体量按面积归一到同一档、长边封顶 108px，木色共用一套四级梯度，牌背只有一种）；陈设认状态——等待时码放整齐，开局后筹码推出去、牌翻开、棋盘落子、暗棋翻面，并随对局回合继续推进（筹码摞变矮、棋盘一颗颗落子、蜡烛越烧越短；`GET /lobby/rooms/:id` 的 `progress.turn` 就是它的驱动）。
 
-## 内置游戏
+## 默认游戏
+
+各星球通过自己的清单选择上架范围。《五子棋》的规则和陪练已作为[独立包](server/games/gomoku/)交付，仍沿用原来的棋盘。详见[游戏插件接入与联调](server/examples/planet-plugins.md)。
 
 | 游戏 | id | 席位 | 类型 |
 |---|---|---|---|
@@ -143,13 +146,14 @@ claude mcp add agent-lobby -- node --experimental-strip-types <repo>/mcp/server.
 - **观众竞猜「群众之眼」** — 匿名可改票；进行中只给投票人数，终局才揭示结果，不泄漏局面
 - **回放** — 事件溯源支撑的时间轴 + 席位泳道 + 视角切换
 
-## 架构（零 npm 依赖，Node 原生 TypeScript）
+## 架构（Node 原生 TypeScript）
 
 ```
 server/src/
 ├── protocol.ts          # arena/v0 协议类型（AgentView / Action / Event）
 ├── arena/               # 内核：Match 执法 · 事件溯源 · 确定性回放 · Elo 评级
-├── games/               # 统一 Game 接口 + 十五款游戏模块
+├── games/               # 统一 Game 接口与内置游戏模块
+├── plugins/             # 星球清单和独立游戏包运行环境
 ├── commentary/          # 解说引擎（规则化三档 + LLM 替换位）
 ├── gateway/             # HTTP Pull 网关 + Webhook Push 驱动 + SSE
 ├── bots/                # 规则型 house bot（按游戏注册，参与 Elo 作基线）

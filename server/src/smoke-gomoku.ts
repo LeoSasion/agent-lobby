@@ -11,8 +11,8 @@
  */
 
 import { createMatch } from "./arena/lobby.ts";
-import { createGomoku, BOARD_SIZE, WIN_LEN } from "./games/gomoku.ts";
-import { createGomokuBot } from "./bots/gomoku-bot.ts";
+import { readFile } from "node:fs/promises";
+import { openSandbox } from "./plugins/sandbox.ts";
 import { mulberry32 } from "./rng.ts";
 import type { SeatDriver } from "./arena/match.ts";
 
@@ -26,11 +26,13 @@ function check(name: string, ok: boolean, detail = ""): void {
 const CTX = { submittedSeats: [] as number[] };
 const RNG = () => mulberry32(99);
 type V = { public: Record<string, unknown>; private: Record<string, unknown> };
-const S = BOARD_SIZE;
+const S = 15, WIN_LEN = 5;
 
 console.log("=== Agent 游戏大厅 · 五子棋冒烟测试 ===\n");
 
-const g = createGomoku();
+// 直接在测试用虚拟机中验证交付包的落子边界，网关仍只通过隔离进程运行安装包。
+const source = await readFile(new URL("../games/gomoku/gomoku.mjs", import.meta.url), "utf8");
+const { game: g, createBot } = await openSandbox(source);
 
 // —— 场景 1：初始状态与先手随机 ——
 console.log("[1] 初始状态：空棋盘 · 先手由 seed 决定");
@@ -98,8 +100,8 @@ check("超时动作本身合法（会被内核接受）", toValidate.ok === true
 // —— 场景 5：House bot 全流程 + 确定性 ——
 console.log("\n[5] House bot 全流程零拒绝 + 同 seed 确定性");
 let rejects = 0;
-const guarded = (aggr: number, tag: string): SeatDriver => {
-  const bot = createGomokuBot(tag, aggr);
+const guarded = (index: number): SeatDriver => {
+  const bot = createBot!(index);
   return {
     name: bot.name,
     act: async (v, submit) => {
@@ -112,12 +114,12 @@ const guarded = (aggr: number, tag: string): SeatDriver => {
     },
   };
 };
-const mk = () => createMatch({ game: createGomoku(), drivers: [guarded(0.7, "沉稳"), guarded(1.0, "进攻")], seed: 5, timeoutMs: 4000 });
+const mk = () => createMatch({ game: g, drivers: [guarded(0), guarded(1)], seed: 5, timeoutMs: 4000 });
 const runA = await mk().run();
 const runB = await mk().run();
 check("bot 对局零拒绝", rejects === 0, `拒绝 ${rejects} 次 · ${runA.events.filter((e) => e.type === "placed").length} 手`);
-const sig = (evs: readonly { seq: number; type: string }[]) => JSON.stringify(evs.map((e) => [e.seq, e.type]));
-check("同 seed 事件序列一致", sig(runA.events) === sig(runB.events), "");
+const sig = (evs: typeof runA.events) => JSON.stringify(evs.filter(e => e.type === "placed").map(e => e.data));
+check("同 seed 的每手落子一致", sig(runA.events) === sig(runB.events), "");
 check("bot 局能走到终局", runA.events.some((e) => e.type === "game_won"), "");
 
 console.log(`\n=== 结果：${failed === 0 ? "全部通过" : failed + " 项失败"} ===`);

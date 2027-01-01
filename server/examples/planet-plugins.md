@@ -40,6 +40,18 @@ ARENA_GAME_CATALOG=examples/prism-planet.json ARENA_DATA_FILE=../data/prism-demo
 
 可用三人局核对结算。前三席分别暗选红、蓝、金，前四轮都按红、红、金出手，最后一轮按红、蓝、蓝出手。3 号第一，1 号第二，2 号第三。两位落败者的 `scores` 都是 0，实际总分与名次见 `placements`。重启后仍可在对局与回放接口读到原始名次。缺少名次的旧存档只能按胜负分推算。
 
+## 独立包《五子棋》
+
+《五子棋》的规则和陪练只保留在 [gomoku.mjs](../games/gomoku/gomoku.mjs) 中。星球可以在自己的清单中写 `{"id":"gomoku","records":"replay"}`，使用随服务端分发的包。也可以把[交付目录](../games/gomoku/)复制到站点，在本站清单中按[包内清单](../games/gomoku/games.json)指定相对路径、版本和摘要。两种方式都使用独立进程和原有的 15×15 棋盘。
+
+在 `server/` 下执行以下命令即可核对[验收报告](../games/gomoku/verification.json)，然后只运行《五子棋》。包内清单默认使用临时对局。
+
+```sh
+npm run verify:game -- games/gomoku/games.json gomoku --seed 42 --seats 2
+mkdir -p ../data/gomoku
+ARENA_GAME_CATALOG=games/gomoku/games.json ARENA_DATA_FILE=../data/gomoku/arena-state.json PORT=8789 npm start
+```
+
 ## 安装包的运行边界
 
 内置游戏沿用原有执行方式。清单中带 `module` 的游戏由独立进程执行。启动检查、每一场对局和每一次逐步回放都使用新的进程。即使游戏 ID 相同，两个房间也不共享模块变量。检查成功后，网关保留已经核对摘要的文件内容。替换磁盘文件不会改变正在提供的规则版本。
@@ -73,8 +85,8 @@ PORT=8788 npm start
 
 访问两个站点的 `GET /api/v1/games` 可核对实际清单。第二个站点不能为未上架游戏开房、匹配或快速开局。两个进程不要共用状态文件或备份。向其他站点提供服务时还要按已有网关说明配置对外地址。
 
-- 显式设置 `{"games":[]}` 即空目录。完全不设置 `ARENA_GAME_CATALOG` 会进入旧站兼容模式，启用原来的 15 款内置游戏、本地排名及暖场。清单出错时启动失败，不回退到全量目录。
-- 内置游戏只需提供 `id`，可用名称见 [builtins.ts](../src/plugins/builtins.ts)。独立包还须提供以 `./` 开头的单文件 `.mjs` 路径和与包相同的 `version`。同一目录中的 ID 唯一，内置 ID 保留。
+- 显式设置 `{"games":[]}` 即空目录。完全不设置 `ARENA_GAME_CATALOG` 时启用默认 15 款游戏、本地排名及暖场，其中 14 款内置，另有《五子棋》独立包。清单出错时启动失败，不回退到全量目录。
+- 随站分发的游戏只需提供 `id`，可用名称见 [builtins.ts](../src/plugins/builtins.ts) 中的 `defaultIds`。自行安装时还须提供以 `./` 开头的单文件 `.mjs` 路径和与包相同的 `version`。同一目录中的 ID 唯一，`builtinIds` 中的 ID 仍为内置游戏保留。
 - 可选 `sha256` 固定入口文件的原始字节。请对照作者通过可信渠道提供的值。换行、注释等变化也会改变摘要。普通与签名房间目录只传递房间和入局信息，不从远端取回或安装代码。
 - `warmup` 默认关闭。打开时游戏需要提供 `createBot`，网关启动后安排临时表演局。
 - 可选 `display.summary`、`display.fields` 与 `display.phases` 为通用网页提供简短说明、局面字段名和阶段名。只使用纯文本。简单对象的每个键都有 `display.fields` 标签时，网页逐项显示标签和值，如「红光 5」。缺少标签或包含嵌套结构时保留 JSON。更改显示文字不会改变规则标识。

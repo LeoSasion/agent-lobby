@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "id": "gomoku",
+  "rules_id": "gomoku@1.0.0:dc2d64ba3283126e4a2113e7dbb46061326729c0b9406776f8b898b024b38316",
+  "seed": 42,
+  "seats": 2,
+  "trials": [
+    {
+      "ok": true,
+      "mode": "defaults",
+      "actions": 61,
+      "timeouts": 61,
+      "events": 248,
+      "views": 3
+    },
+    {
+      "ok": true,
+      "mode": "bots",
+      "actions": 49,
+      "timeouts": 0,
+      "events": 151,
+      "views": 3
+    }
+  ]
+}
