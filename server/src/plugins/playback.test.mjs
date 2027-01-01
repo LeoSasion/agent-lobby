@@ -12,6 +12,44 @@ function section(start, end) {
   assert.ok(i > 0 && j > i, "missing browser control " + start);
   return html.slice(i, j);
 }
+
+test("an open tab follows its planet's removals, empty catalog and relisting", async () => {
+  const relay = { id: "relay", name: "接力", records: "ranked" };
+  const board = { id: "othello", name: "黑白棋", records: "replay" };
+  let games = [board, relay], renders = 0, timers = 0;
+  // Rebuilding a native select defaults to its first option.
+  const select = { value: "", set innerHTML(_) { this.value = games[0]?.id ?? ""; } };
+  const c = {
+    CACHE: { games: [] }, ROOM: {}, LB: {}, GAME_NAMES: {}, boardsTimer: null,
+    api: async () => ({ games }), $: key => key === "#p-game" ? select : {},
+    catGames: () => null, esc: String, renderPlayPicker() { renders++; },
+    railHtml() {}, myStatusHtml() {}, loadBoards() {}, setInterval: () => ++timers,
+  };
+  runInNewContext(section("const listing =", "const gameTerms =") +
+    section("let GAMES_READY =", "async function loadLobby()"), c);
+  await c.ensureGames();
+  select.value = c.ROOM.game = relay.id;
+  await c.ensureGames();
+  assert.equal(renders, 1);
+  games = [relay];
+  await c.ensureGames();
+  assert.equal(select.value, relay.id);
+  assert.equal(c.ROOM.game, relay.id);
+  games = [board];
+  await c.ensureGames();
+  assert.equal(select.value, "");
+  assert.equal(c.ROOM.game, null);
+  assert.equal(c.LB.game, null);
+  games = [];
+  await c.ensureGames();
+  assert.equal(c.CACHE.games.length, 0);
+  games = [relay];
+  await c.ensureGames();
+  assert.equal(select.value, relay.id);
+  assert.equal(c.LB.game, relay.id);
+  assert.equal(timers, 1);
+});
+
 test("plugin tables label simple fields and distinguish win/loss scores from point totals", () => {
   const c = { esc: value => String(value).replaceAll("<", "&lt;") };
   runInNewContext(section("const displayLabel =", "const noGames =") +

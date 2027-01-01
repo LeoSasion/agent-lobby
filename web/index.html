@@ -2076,6 +2076,11 @@ function showView(v) {
   if (v === "rooms") { loadRooms(); roomsTimer = setInterval(loadRooms, 4000); }
   if (v === "play") {
     renderPlayPicker();
+    const refreshPicker = () => {
+      if (!P.running && !P.launch && !Q.id) ensureGames().catch(() => {});
+    };
+    refreshPicker();
+    lobbyTimer = setInterval(refreshPicker, 4000);
     if (P.running && !P.pending && !ptimer) startPlayPolling();
     if (Q.id && !Q.pending && !Q.timer) pollQueue();
   }
@@ -2795,8 +2800,9 @@ window.enterRoomMatch = function () {
   enterPlayMatch(d.match_id, d.seat_token, d.seat_id, d.game, "房间对局 · ");
 };
 window.quickJoinRoom = async function () {
-  try { await ensureGames(); } catch { roomMsg("网关不可达，稍后重试", true); return; }
-  if (!ROOM.all.length) await loadRooms();
+  const selected = ROOM.game;
+  if (!ROOM.all.length && !await loadRooms()) return;
+  if (ROOM.game !== selected) { roomMsg("游戏目录已更新，请重新选择游戏。", true); return; }
   roomMsg("正在寻找空位…");
   // 在「当前筛选结果」里找，不额外发请求：左侧分类/搜索已经把范围圈好了
   const room = filteredRooms()
@@ -2937,26 +2943,39 @@ function myStatusHtml() {
   return `<div class="eyebrow">「 我 的 桌 」</div><div id="my-status" class="kv" style="line-height:2">尚未入座</div>`;
 }
 
-/* r50：游戏清单是「大厅 / 房间 / 试玩」三页共同前置——抽出来由各页按需等待，
-   否则深链直接进房间页（CACHE.games 还空）会渲染出零个游戏 chip、房间列表直接返回 */
-let GAMES_READY = null;
+// 星球重启后清单可以变化，空清单也一样。只合并进行中的请求，未变时保留焦点和选择。
+let GAMES_READY = null, gamesStamp = null;
 function ensureGames() {
-  if (CACHE.games.length) return Promise.resolve(CACHE.games);
   if (!GAMES_READY) {
-    GAMES_READY = api("/games").then((g) => {
-      CACHE.games = g.games ?? [];
-      CACHE.games.forEach((x) => { GAME_NAMES[x.id] = x.name; });
-      if (!LB.game) LB.game = CACHE.games.find(ranked)?.id ?? null;
+    GAMES_READY = api("/games", { cache: "no-store" }).then(({ games }) => {
+      if (!Array.isArray(games)) throw new Error("游戏目录不可用");
+      const stamp = JSON.stringify(games);
+      if (stamp === gamesStamp) return CACHE.games;
       const sel = $("#p-game");
-      if (sel) sel.innerHTML = CACHE.games.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("");
+      const selected = listing(sel.value);
+      const roomGame = listing(ROOM.game);
+      CACHE.games = games;
+      const unchanged = (g) => {
+        const next = listing(g.id);
+        return next && next.rules_id === g.rules_id && next.records === g.records;
+      };
+      if (roomGame && !unchanged(roomGame)) ROOM.game = null;
+      const category = catGames();
+      if (category && !games.some(g => category.has(g.id))) ROOM.cat = "all";
+      ROOM.stamp = ROOM.chipsStamp = null;
+      CACHE.games.forEach((x) => { GAME_NAMES[x.id] = x.name; });
+      if (!games.some(g => g.id === LB.game && ranked(g))) LB.game = games.find(ranked)?.id ?? null;
+      sel.innerHTML = games.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("");
+      if (selected) sel.value = unchanged(selected) ? selected.id : "";
       renderPlayPicker();
       $("#rail-lobby").innerHTML = railHtml(null, true);
       $("#rail-match").innerHTML = railHtml();
       $("#rail-play").innerHTML = railHtml(myStatusHtml());
       loadBoards();
-      boardsTimer = setInterval(loadBoards, 60000);
+      boardsTimer ??= setInterval(loadBoards, 60000);
+      gamesStamp = stamp;
       return CACHE.games;
-    }).catch((e) => { GAMES_READY = null; throw e; });
+    }).finally(() => { GAMES_READY = null; });
   }
   return GAMES_READY;
 }
@@ -3002,8 +3021,7 @@ function renderPlayPicker() {
     syncPlayControls();
     return;
   }
-  const sel = $("#p-game").value || CACHE.games[0].id;
-  if (!$("#p-game").value) $("#p-game").value = sel;
+  const sel = $("#p-game").value;
   box.innerHTML = CACHE.games.map((g, i) => `<button class="play-choice${g.id === sel ? " on" : ""}" onclick="pickGame('${esc(g.id)}')" aria-pressed="${g.id === sel}">
     <span class="pc-no">${String(i + 1).padStart(2, "0")}</span>
     <span class="pc-name">${esc(g.name)}</span>
@@ -3011,8 +3029,12 @@ function renderPlayPicker() {
     <span class="pc-seat">${g.min_seats === g.max_seats ? g.min_seats : `${g.min_seats}–${g.max_seats}`} 席</span>
   </button>`).join("");
   a11yButtons(box);
-  const cur = CACHE.games.find((g) => g.id === sel) ?? CACHE.games[0];
+  const cur = listing(sel);
   syncPlayControls();
+  if (!cur) {
+    $("#play-current").textContent = "游戏目录已更新，请重新选择游戏。";
+    return;
+  }
   $("#play-current").innerHTML = `<i>当前选择</i><b>${esc(cur.name)}</b>
     <span class="listing-info" title="${esc(cur.rules_id)}">${esc(listingInfo(cur))}</span>` +
     (cur.display?.summary && !P.running ? `<span class="listing-info">${esc(cur.display.summary)}</span>` : "") +
