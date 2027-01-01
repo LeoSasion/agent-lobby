@@ -4533,12 +4533,8 @@ function renderAuction(v, box, interactive) {
     ${mine !== null ? `<div class="au-mine">你的估值 <b>${mine}</b> —— 只有你看得见。出价越接近它赢面越大，但赚得越少。</div>` : ""}
     ${histHtml}
   </div>`;
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else {
-    box.innerHTML = html;
-  }
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
 }
 
 function renderTurtle(v, box, interactive) {
@@ -4593,12 +4589,8 @@ function renderTurtle(v, box, interactive) {
     ${finalTruth && !truth ? `<div class="ts-truth">真相：<b>${esc(finalTruth)}</b></div>` : ""}
     ${myRole === "guesser" ? `<div class="kv" style="color:var(--dim);font-size:12px;margin-top:12px">你是猜题者。用「是/否」问题把可能性收窄，再提交解答——猜错也消耗一次。</div>` : ""}
   </div>`;
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else {
-    box.innerHTML = html;
-  }
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
 }
 
 function renderGomoku(v, box, interactive) {
@@ -4765,10 +4757,8 @@ function renderTwentyFour(v, box, interactive) {
     }).join("")}</div>
     ${hist.length ? `<div class="ic-more">最近三局</div><div class="ic-chain">${hist.map((h) => `<div class="ic-node"><span class="ic-no">R${h.round}</span><span class="who">${(h.cards ?? []).join(" ")}</span><span class="w">${Object.entries(h.answers ?? {}).filter(([, a]) => a.ok).map(([s]) => s + " 号解出").join(" · ") || "无人解出"}</span></div>`).join("")}</div>` : ""}
   </div>`;
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else box.innerHTML = html;
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
 }
 
 function renderBlackjack(v, box, interactive) {
@@ -4802,10 +4792,8 @@ function renderBlackjack(v, box, interactive) {
     }).join("")}
     <div class="bj-score">${Object.entries(p.scores ?? {}).map(([s, n]) => `<span>${s}号 <b>${n}</b> 分</span>`).join("")}</div>
   </div>`;
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area" style="text-align:center"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else box.innerHTML = html;
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
 }
 
 function renderIdiomChain(v, box, interactive) {
@@ -4831,10 +4819,8 @@ function renderIdiomChain(v, box, interactive) {
     <div class="ic-meters">${meterHTML("可用词量", p.remaining ?? 0, p.library_size ?? 0)}</div>
     <div class="ic-roster"><span>第 ${chain.length} 环</span>${(p.alive_seats ?? []).map((s) => `<span class="${p.turn === s && !over ? "on" : ""}">${s}号 ${esc(names[s] ?? "")}${p.turn === s && !over ? " · 待接" : ""}</span>`).join("")}${(p.eliminated ?? []).length ? `<span style="color:var(--faint)">出局 ${p.eliminated.join(" / ")} 号</span>` : ""}</div>
   </div>`;
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else box.innerHTML = html;
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
 }
 
 function renderFeihualing(v, box, interactive) {
@@ -4855,10 +4841,8 @@ function renderFeihualing(v, box, interactive) {
     <div class="ic-meters">${meterHTML("可用诗句", p.remaining ?? 0, p.poetry_size ?? 0)}</div>
     <div class="ic-roster"><span>令字「${esc(p.rhyme ?? "?")}」</span>${(p.alive_seats ?? []).map((s) => `<span class="${p.turn === s && !over ? "on" : ""}">${s}号 ${esc(names[s] ?? "")}${p.turn === s && !over ? " · 待念" : ""}</span>`).join("")}${(p.eliminated ?? []).length ? `<span style="color:var(--faint)">出局 ${p.eliminated.join(" / ")} 号</span>` : ""}</div>
   </div>`;
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else box.innerHTML = html;
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
 }
 
 let BQ_SEL = null;
@@ -5332,12 +5316,8 @@ function renderHoldem(v, box, interactive) {
     <div class="pot"><div class="lab">底池 · POT</div><div class="v"><span class="stack pot" aria-hidden="true"><i></i><i></i><i></i><i></i></span>${p.total_pot ?? p.pot}<small> / 本街注 ${p.current_bet}</small></div></div></div>` +
     `<div class="kv" style="text-align:center;margin-top:8px;color:var(--dim);font-size:10.5px">${v.phase !== "finished" ? `轮到 ${p.to_act}号 · ` : ""}庄家 ${p.button}号 · 最小加注 ${p.min_raise ?? "—"}</div>`;
   if (v.private && v.private.hole_cards) html += `<div class="hole"><span class="lab">我的底牌</span><span class="cards">${v.private.hole_cards.map(cardHTML).join("")}</span><span class="kv" style="color:var(--dim)">我 ${v.private.my_chips} 筹${v.private.my_bet ? ` · 已下 ${v.private.my_bet}` : ""}${v.private.eliminated ? " · 已出局" : ""}</span></div>`;
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else {
-    box.innerHTML = html;
-  }
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
 }
 
 /* r41 吹牛骰「叫价阶梯」：从历史 bid_placed 事件还原一条价格带。
@@ -5383,12 +5363,8 @@ function renderDice(v, box, interactive) {
       ${bid ? `<div class="big"><span class="q">${bid.qty}</span> 个 ${bidDie}</div><div class="sub">${bid.seat}号所叫 · 第 ${v.round} 轮 · 全场 ${totalDice} 骰${p.wildcard_ones ? " · 1 为百搭" : ""}</div>` : `<div class="big" style="color:var(--dim)">—</div><div class="sub">等待开叫 · 第 ${v.round} 轮 · 全场 ${totalDice} 骰</div>`}
     </div></div>${diceLadder(v)}`;
   if (v.private && v.private.my_dice) html += `<div class="priv-row"><span class="lab">我的骰子</span>${v.private.my_dice.length ? v.private.my_dice.map((f) => dieHTML(f, false, p.wildcard_ones)).join("") : '<span style="color:var(--dim);font-size:11px">已无骰</span>'}</div>`;
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else {
-    box.innerHTML = html;
-  }
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
 }
 
 function renderOthello(v, box, interactive) {
@@ -5472,12 +5448,8 @@ function renderUndercover(v, box, interactive) {
     html += `<div class="priv-row"><span class="lab">我的词</span><span class="kv" style="font-size:15px;letter-spacing:.2em;color:var(--amb)">${esc(v.private.word)}</span>` +
       `<span class="kv" style="color:var(--dim)">· 不确定就多听别人的描述</span></span></div>`;
   }
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else {
-    box.innerHTML = html;
-  }
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
 }
 
 function renderWolf(v, box, interactive) {
@@ -5533,12 +5505,23 @@ function renderWolf(v, box, interactive) {
         `<div class="say"><div class="who">${c.seat}号 <span style="color:var(--red)">狼</span></div><div class="tx">${esc(c.text)}</div></div>`).join("")}</div>`;
     }
   }
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else {
-    box.innerHTML = html;
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
+}
+
+// 局面和倒计时照常刷新。同一手的输入控件留在原位，保留焦点、选区和中文输入法状态。
+function renderTurnForm(v, box, html) {
+  const key = JSON.stringify([v.match_id, v.game, v.you.seat, v.turn, v.phase, v.round, v.you.active, v.legal_actions]);
+  const panel = box.lastElementChild;
+  if (panel?.dataset.turnKey === key) {
+    // 上方包含 renderGame 插入的旧表头，刷新后由它重新插入。
+    while (box.firstChild !== panel) box.firstChild.remove();
+    panel.insertAdjacentHTML("beforebegin", html);
+    return;
   }
+  box.innerHTML = html + '<div class="act-area"></div>';
+  box.lastElementChild.dataset.turnKey = key;
+  renderActions(v, box.lastElementChild);
 }
 
 function renderActions(v, box) {
@@ -5552,6 +5535,35 @@ function renderActions(v, box) {
     html = `<div class="arow">数量 <input id="bid-qty" type="number" min="1" max="30" value="1" style="width:72px"> 点数 <select id="bid-face">${[1, 2, 3, 4, 5, 6].map((f) => `<option>${f}</option>`).join("")}</select>` +
       ` <button class="btn" onclick="act({type:'bid',qty:+$('#bid-qty').value,face:+$('#bid-face').value})">叫价</button>` +
       `${types.includes("challenge") ? ` <button class="btn ghost" onclick="act({type:'challenge'})">质疑！</button>` : ""}</div>`;
+  } else if (v.game === "auction") {
+    const cap = v.public.balance[v.you.seat];
+    html = `<div class="arow"><label>出价 <input id="au-bid" type="number" min="0" max="${cap}" style="width:90px" placeholder="0–${cap}"></label>
+      <button class="btn" onclick="act({type:'bid',amount:$('#au-bid').valueAsNumber},${v.turn})">出价</button>
+      <button class="btn ghost" onclick="act({type:'pass'},${v.turn})">放弃本件</button></div>`;
+  } else if (v.game === "blackjack") {
+    html = `<div class="arow"><button class="btn" onclick="act({type:'hit'},${v.turn})">要牌</button>
+      <button class="btn ghost" onclick="act({type:'stand'},${v.turn})">停牌</button></div>`;
+  } else if (v.game === "turtle_soup") {
+    if (types.includes("ask")) {
+      html = `<div class="arow"><textarea id="soup-text" rows="2" maxlength="300" aria-label="问题或解答" placeholder="输入问题或完整解答" style="flex:1;min-width:150px"></textarea>
+        <button class="btn" onclick="act({type:'ask',text:$('#soup-text').value},${v.turn})">提问</button>
+        <button class="btn ghost" onclick="act({type:'guess',text:$('#soup-text').value},${v.turn})">提交解答</button></div>`;
+    } else if (types.includes("answer")) {
+      html = '<div class="arow">' + Object.entries({yes:"是", no:"否", irrelevant:"无关", close:"接近"}).map(([key, label]) =>
+        `<button class="btn" onclick="act({type:'answer',verdict:'${key}'},${v.turn})">${label}</button>`).join("") + '</div>';
+    } else if (types.includes("judge")) {
+      html = `<div class="arow"><button class="btn" onclick="act({type:'judge',correct:true},${v.turn})">答对了</button>
+        <button class="btn ghost" onclick="act({type:'judge',correct:false},${v.turn})">没答中</button></div>`;
+    }
+  } else if (["twenty_four", "idiom_chain", "feihualing"].includes(v.game)) {
+    const [type, field, label, hint, limit] = {
+      twenty_four: ["solve", "expr", "交卷", "输入算式，每张牌用一次", 200],
+      idiom_chain: ["say", "idiom", "接龙", "输入成语", 8],
+      feihualing: ["say", "line", "吟诗", "输入含令字的诗句", 40],
+    }[v.game];
+    html = `<div class="arow"><input id="play-answer" maxlength="${limit}" aria-label="${hint}" placeholder="${hint}" style="flex:1;min-width:150px">
+      <button class="btn" onclick="act({type:'${type}',${field}:$('#play-answer').value},${v.turn})">${label}</button>
+      <button class="btn ghost" onclick="act({type:'pass'},${v.turn})">${type === "solve" ? "放弃本题" : "认输出局"}</button></div>`;
   } else if (v.game === "othello") {
     html = `<div class="kv">点击棋盘虚线格落子${types.includes("pass") ? ` · <button class="mini" onclick='act({type:"pass"})'>虚着</button>` : ""}</div>`;
   } else if (v.game === "werewolf_lite") {

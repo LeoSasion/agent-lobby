@@ -27,6 +27,52 @@ test("plugin tables label simple fields and distinguish win/loss scores from poi
   assert.match(c.pluginResult({ scores: { 1: 10, 2: 1 } }), /各席得分.*10.*2号.*1/);
 });
 
+test("refreshing the board keeps the active form until the decision changes", () => {
+  const c = {};
+  runInNewContext(section("function renderTurnForm(", "const cmdEl ="), c);
+  const box = {
+    set innerHTML(html) {
+      this.board = html;
+      this.lastElementChild = {
+        dataset: {},
+        insertAdjacentHTML: (_, updated) => { this.board = updated; },
+      };
+      this.firstChild = { remove: () => { this.firstChild = this.lastElementChild; } };
+    },
+  };
+  const view = { game: "liars_dice", match_id: "m1", turn: 1, you: { seat: 1, active: true },
+    legal_actions: [{ type: "bid" }] };
+  c.renderTurnForm(view, box, "opening");
+  const form = box.lastElementChild;
+  assert.match(form.innerHTML, /bid-qty/);
+  c.renderTurnForm({ ...view, ms_remaining: 9000 }, box, "updated");
+  assert.equal(box.board, "updated");
+  assert.equal(box.lastElementChild, form);
+  c.renderTurnForm({ ...view, turn: 4 }, box, "next");
+  assert.notEqual(box.lastElementChild, form);
+});
+
+test("built-in games offer controls for every playable role", () => {
+  const c = {};
+  runInNewContext(section("function renderActions(", "const cmdEl ="), c);
+  for (const [game, moves, labels] of [
+    ["auction", ["bid", "pass"], ["出价", "放弃本件"]],
+    ["blackjack", ["hit", "stand"], ["要牌", "停牌"]],
+    ["twenty_four", ["solve", "pass"], ["交卷", "放弃本题"]],
+    ["idiom_chain", ["say", "pass"], ["接龙", "认输出局"]],
+    ["feihualing", ["say", "pass"], ["吟诗", "认输出局"]],
+    ["turtle_soup", ["ask", "guess"], ["提问", "提交解答"]],
+    ["turtle_soup", ["answer"], ["是", "否", "无关", "接近"]],
+    ["turtle_soup", ["judge"], ["答对了", "没答中"]],
+  ]) {
+    const box = {};
+    c.renderActions({ game, turn: 7, public: { balance: { 1: 80 } }, you: { seat: 1, active: true },
+      legal_actions: moves.map(type => ({ type })) }, box);
+    assert.deepEqual([...box.innerHTML.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(m => m[1]), labels);
+    for (const type of moves) assert.ok(box.innerHTML.includes("type:'" + type + "'"), game + " " + type);
+  }
+});
+
 const controls = [
   section("const matchFailed =", "/** r45 观战标题"),
   section("function readTable(", "window.gotoMatch ="),

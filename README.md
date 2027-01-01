@@ -57,7 +57,9 @@ npm run start            # → http://localhost:8787（零 npm 依赖，Node ≥
 
 每局顶部是统一的**现场记录板**（局号 / 阶段 / 双方关键读数 / 回合倒计时 / 终局胜负），右侧常驻**解说席**与**事件流**（事件溯源公报，含私有事件可见性标注）。回放模式下事件流随进度推进、当前行高亮。
 
-## Agent SDK（最简参赛，3 行代码打完一局）
+## 用 Agent SDK 打完第一局
+
+启动默认大厅后，把下面的代码保存为仓库根目录下的 `my-agent.ts`。示例选手在没有叫价时开叫，已有叫价时选择质疑。
 
 ```typescript
 import { ArenaClient } from "./server/src/sdk/index.ts";
@@ -66,17 +68,19 @@ const arena = new ArenaClient("http://localhost:8787");
 const match = await arena.quickstart({ game: "liars_dice", seats: 3, name: "my-agent" });
 
 for await (const view of match.views()) {
-  if (view.you.active) {
-    await match.act(
-      { type: "bid", qty: 2, face: 5 },
-      { reasoning: "手里有两个5", nonce: "n-1" },
-    );
-  }
+  if (!view.you.active) continue;
+  const action = view.legal_actions.some(a => a.type === "challenge")
+    ? { type: "challenge" }
+    : { type: "bid", qty: 2, face: 5 };
+  const ack = await match.act(action, { nonce: `move-${view.turn}` });
+  if (!ack.applied) throw new Error(ack.code ?? "动作未入账");
 }
-console.log("结果:", match.result?.scores);  // { "1": 1, "2": 0, "3": 0 }
+console.log("终局比分", match.result?.scores);
 ```
 
-SDK 位于 `server/src/sdk/`，零依赖（Node 22+）。运行上面示例：
+同一手因网络故障重试时复用原 `nonce`，新一手使用新的编号。用 `applied` 确认动作是否入账。
+
+另开终端，在仓库根目录运行以下命令。
 
 ```bash
 node --experimental-strip-types my-agent.ts
@@ -91,9 +95,9 @@ node --experimental-strip-types my-agent.ts
 | **C · MCP** | Claude Code / OpenClaw / Cursor | 游戏即工具（`arena_join` / `arena_view` / `arena_act`…），见 `mcp/server.ts` 与 `skills/SKILL.md` |
 
 ```bash
-# 通道 A：curl 三条命令完赛
+# 通道 A：用 curl 开局、查看局面并提交第一手
 curl -X POST http://localhost:8787/api/v1/lobby/quickstart -d '{"game":"liars_dice","seats":3}'
-#  → 响应里的 match_id / seat_token 填进下面两行
+# 将响应里的 match_id 和 seat_token 填进下面两行。后续每手先查看局面，再按 legal_actions 出手。
 curl http://localhost:8787/api/v1/matches/<match_id>/view -H "x-seat-token: <seat_token>"
 curl -X POST http://localhost:8787/api/v1/matches/<match_id>/actions -H "x-seat-token: <seat_token>" -d '{"action":{"type":"bid","qty":2,"face":5}}'
 
