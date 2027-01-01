@@ -222,3 +222,62 @@ test("dilemma confirms a pending move only to its author, then reveals each pair
     assert.deepEqual(next.public.submitted_seats, []);
   });
 });
+
+test("auction seals bids until settlement and skips seats with no buying power", async () => {
+  await planet([{ id: "auction", records: "replay" }], async api => {
+    const host = await api("/lobby/rooms", { game: "auction", name: "host", seats: 3 }, 201);
+    const room = "/lobby/rooms/" + host.room_id;
+    const guests = [await api(room + "/join", { name: "B" }), await api(room + "/join", { name: "C" })];
+    const players = await Promise.all([host, ...guests].map(p =>
+      api(room, undefined, 200, { "x-room-token": p.join_token })));
+    const path = "/matches/" + players[0].match_id;
+    const headers = players.map(p => ({ "x-seat-token": p.seat_token }));
+    const view = seat => api(path + "/view", undefined, 200, headers[seat - 1]);
+    const submit = (seat, turn, amount) => api(path + "/actions", {
+      turn, action: amount === 0 ? { type: "pass" } : { type: "bid", amount },
+    }, 200, headers[seat - 1]);
+    const start = await view(2);
+    const { turn } = start;
+    await submit(2, turn, 100);
+    await submit(3, turn, 0);
+    const [last, bidder, passer, spectator] = await Promise.all([view(1), view(2), view(3), view()]);
+    assert.equal(bidder.private.my_bid_this_round, 100);
+    assert.equal(passer.private.my_bid_this_round, 0);
+    assert.equal(last.private.my_bid_this_round, null);
+    assert.deepEqual(spectator.private, {});
+    for (const v of [last, bidder, passer, spectator]) {
+      assert.deepEqual(v.public, { ...start.public, submitted_seats: [2, 3] });
+      assert.equal(v.history[0].type, "match_started");
+      assert.ok(!("seed" in v.history[0].data));
+      assert.ok(!v.history.some(e => e.type === "acted"));
+    }
+    for (const route of ["/events", "/replay", "/replay/step"]) {
+      const { events } = await api(path + route);
+      assert.ok(!("seed" in events[0].data));
+      assert.ok(!events.some(e => e.type === "acted" || e.type === "round_resolved"));
+    }
+    await submit(1, turn, 100);
+    const next = await view(1);
+    assert.equal(next.you.active, false);
+    assert.deepEqual(next.legal_actions, []);
+    const [lot] = next.public.history;
+    assert.equal(lot.winner, 1); // Equal bids, lower seat wins even when submitted last.
+    assert.deepEqual(lot.estimates, { 1: last.private.my_estimate, 2: bidder.private.my_estimate, 3: passer.private.my_estimate });
+    assert.deepEqual(lot.bids, { 1: 100, 2: 100, 3: 0 });
+    assert.equal((await view(2)).private.my_bid_this_round, null);
+    await submit(2, next.turn, 100);
+    await submit(3, next.turn, 0);
+    await submit(3, (await view(3)).turn, 100);
+    const replay = await api(path + "/replay");
+    assert.equal(replay.finished, true);
+    assert.ok(!replay.events.some(e => e.type === "acted" || e.type === "timed_out"));
+    const rounds = replay.events.filter(e => e.type === "round_resolved");
+    assert.deepEqual(rounds.map(e => e.data.winner), [1, 2, 3, null, null, null]);
+    assert.deepEqual(rounds.at(-1).data.bids, { 1: 0, 2: 0, 3: 0 });
+    assert.deepEqual(replay.scores, { 1: 0, 2: 0, 3: 0 });
+    const { view: frame } = await api(path + "/replay/step?to=" + rounds[0].seq);
+    assert.equal(frame.round, 2);
+    assert.deepEqual(frame.public.submitted_seats, []);
+    assert.deepEqual(frame.public.history, [lot]);
+  });
+});

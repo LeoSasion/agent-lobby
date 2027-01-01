@@ -15,7 +15,6 @@ import { createWerewolfLite } from "./games/werewolf-lite.ts";
 import { createHoldemLite } from "./games/holdem-lite.ts";
 import { readFile } from "node:fs/promises";
 import { createUndercover } from "./games/undercover.ts";
-import { createAuction } from "./games/auction.ts";
 import { createTurtleSoup } from "./games/turtle-soup.ts";
 import { createJungleChess } from "./games/jungle-chess.ts";
 import { createTwentyFour } from "./games/twenty-four.ts";
@@ -30,7 +29,6 @@ import { createWerewolfBot } from "./bots/werewolf-bot.ts";
 import { createHoldemBot } from "./bots/holdem-bot.ts";
 import { openSandbox } from "./plugins/sandbox.ts";
 import { createUndercoverBot } from "./bots/undercover-bot.ts";
-import { createAuctionBot } from "./bots/auction-bot.ts";
 import { createTurtleBot } from "./bots/turtle-bot.ts";
 import { createJungleBot } from "./bots/jungle-bot.ts";
 import { createTwentyFourBot } from "./bots/twenty-four-bot.ts";
@@ -260,17 +258,12 @@ else console.log("  ✓ 胜率在合理区间");
 // 判读要点：激进（ratio 高）应当「更容易得标但更不赚钱」，谨慎则相反。
 // 若激进同时拿到最多标且最高净收益，说明出价下限太低、市场过热，需要调估值区间。
 console.log("\n[拍卖行·密封竞价] 4 席 bot 对 bot（40 局）");
-const AUCTION_STYLES: [string, number][] = [
-  ["谨慎", 0.5],
-  ["均衡", 0.75],
-  ["激进", 0.92],
-  ["极限", 1.0],
-];
 const AUCTION_GAMES = 40;
-const auctionEvents = await runBatch("总计", createAuction(), () =>
-  AUCTION_STYLES.map(([n, a]) => createAuctionBot(n, a)),
-  AUCTION_GAMES,
+const { game: auction, createBot: auctionBot } = await openSandbox(
+  await readFile(new URL("../games/auction/auction.mjs", import.meta.url), "utf8"),
 );
+if (!auctionBot) throw new Error("拍卖行缺少陪练");
+const auctionEvents = await runBatch("总计", auction, () => [0, 1, 2, 3].map(i => auctionBot(i)), AUCTION_GAMES);
 const auctionWins: Record<string, number> = { "1": 0, "2": 0, "3": 0, "4": 0 };
 const auctionLots: Record<string, number> = { "1": 0, "2": 0, "3": 0, "4": 0 };
 let auctionLotsTotal = 0;

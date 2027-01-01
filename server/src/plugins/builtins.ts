@@ -11,7 +11,7 @@ export const defaultIds: readonly string[] = [
 ];
 
 // 随站点分发的独立包仍在默认目录中，但不再占用内置模块的保留 ID。
-const packagedIds = new Set(["gomoku", "dilemma"]);
+const packagedIds = new Set(["gomoku", "dilemma", "auction"]);
 export const builtinIds: readonly string[] = defaultIds.filter(id => !packagedIds.has(id));
 
 export function builtinGame(id: string): GamePlugin | undefined {

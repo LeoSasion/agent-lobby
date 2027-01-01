@@ -209,6 +209,11 @@ export function publicEventFor(
     if (viewer === "spectator") return null;
     if (!ev.visibility.seats.includes(viewer)) return null;
   }
+  // 赛中种子可决定私有估值等未公开信息。原始事件保留种子供裁判重放。
+  if (!finished && ev.type === "match_started") {
+    const { seed: _seed, ...data } = ev.data;
+    return { ...ev, data };
+  }
   if (finished || ev.type !== "acted" || ev.data.reasoning === undefined) return ev;
   const actor = ev.data.seat;
   if (viewer === "spectator" || viewer === actor) return ev;

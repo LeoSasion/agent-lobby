@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "id": "auction",
+  "rules_id": "auction@1.0.0:5da23aa3360533874abdf0f5381ca1f8e11e8b2d9da172c0ffdad36dca050270",
+  "seed": 42,
+  "seats": 6,
+  "trials": [
+    {
+      "ok": true,
+      "mode": "defaults",
+      "actions": 36,
+      "timeouts": 36,
+      "events": 93,
+      "views": 7
+    },
+    {
+      "ok": true,
+      "mode": "bots",
+      "actions": 35,
+      "timeouts": 0,
+      "events": 56,
+      "views": 7
+    }
+  ]
+}

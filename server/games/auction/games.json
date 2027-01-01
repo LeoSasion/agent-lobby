@@ -1,0 +1,10 @@
+{
+  "games": [
+    {
+      "id": "auction",
+      "module": "./auction.mjs",
+      "version": "1.0.0",
+      "sha256": "5da23aa3360533874abdf0f5381ca1f8e11e8b2d9da172c0ffdad36dca050270"
+    }
+  ]
+}

@@ -90,6 +90,23 @@ test("refreshing the board keeps the active form until the decision changes", ()
   assert.notEqual(box.lastElementChild, form);
 });
 
+test("auction previews personal profit and cash separately before submitting", () => {
+  const submit = {}, preview = {};
+  const c = { $: selector => selector === "#au-submit" ? submit : preview };
+  runInNewContext(section("function previewAuctionBid(", "const cmdEl ="), c);
+  for (const [bid, disabled, message] of [
+    [12, false, "若得标，净收益 8，余额 18"],
+    [30, false, "若得标，净收益 -10，余额 0"],
+    [0, false, "出价 0 等同放弃本件"],
+    [31, true, "请输入 0 到 30 的整数"],
+    [1.5, true, "请输入 0 到 30 的整数"],
+  ]) {
+    c.previewAuctionBid({ max: "30", value: String(bid), valueAsNumber: bid }, 20);
+    assert.equal(submit.disabled, disabled);
+    assert.equal(preview.textContent, message);
+  }
+});
+
 test("built-in games offer controls for every playable role", () => {
   const c = {};
   runInNewContext(section("function renderActions(", "const cmdEl ="), c);

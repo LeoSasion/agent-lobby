@@ -16,20 +16,23 @@ export function visibleFrame(events: readonly MatchEvent[], upto: number, viewer
 export function buildFrame(game: GameModule<unknown>, frame: Frame): AgentView {
   const { events, upto, viewer, matchId, finished } = frame;
   const { state, terminal } = replayToState(game, events, upto);
-  let anchor = -1;
+  const submitted = new Set<SeatId>();
+  let actionRound: unknown;
   for (const e of events) {
     if (e.seq > upto) break;
-    if (e.type === "phase_started" || e.type === "vote_pk") anchor = e.seq;
+    if (e.type === "phase_started") actionRound = e.data.round;
+    if (e.type === "phase_started" || e.type === "vote_pk") submitted.clear();
+    if ((e.type === "acted" || e.type === "timed_out") && Number.isInteger(e.data.seat)) {
+      submitted.add(e.data.seat as SeatId);
+    }
   }
-  // After settlement, Match clears its submission buffer before final views.
-  const submittedSeats = terminal ? [] : events
-    .filter(e => e.seq > anchor && e.seq <= upto && (e.type === "acted" || e.type === "timed_out"))
-    .map(e => e.data.seat as number).filter(Number.isInteger);
+  // apply 可能已经推进轮次，下一条 phase_started 尚未进入当前复盘帧。
+  if (terminal || (actionRound !== undefined && actionRound !== game.round(state))) submitted.clear();
   const scores = terminal ? game.scores(state) : null;
   const seats = (events.find(e => e.type === "match_started")?.data.seats as SeatId[] | undefined) ?? [];
   return composeAgentView({
     game, state, matchId, viewer, visible: visibleFrame(events, upto, viewer, finished),
-    finished: terminal, deadlineMs: null, submittedSeats: [...new Set(submittedSeats)],
+    finished: terminal, deadlineMs: null, submittedSeats: [...submitted],
     result: scores ? { scores, winners: winnersOf(scores), placements: placementsOf(game, state, seats, scores) } : null,
   });
 }

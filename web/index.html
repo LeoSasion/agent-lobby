@@ -4510,13 +4510,16 @@ function renderAuction(v, box, interactive) {
   const cur = hist.length ? hist[hist.length - 1] : null;
   const mine = interactive && v.private && typeof v.private.my_estimate === "number" ? v.private.my_estimate : null;
 
+  const submitted = interactive ? v.private?.my_bid_this_round : null;
+  const bidding = v.phase === "bidding";
   const rows = seats.map((s) => {
     const done = sub.includes(s);
     const won = cur && cur.winner === s;
     const n = net[String(s)] ?? 0;
     const est = cur?.estimates?.[String(s)] ?? null;
     const bid = cur?.bids?.[String(s)] ?? null;
-    let bar;
+    const progress = bal[s] === 0 ? "自动放弃" : done ? "本件已出价" : "本件待出价";
+    let bar = "";
     if (cur) {
       // 出价谱：横条长度 = 出价 / 估值。接近满格 = 几乎不赚钱（赢家诅咒），
       // 半格左右 = 留了利润空间。得标者琥珀描边，其余磷光绿。
@@ -4526,13 +4529,12 @@ function renderAuction(v, box, interactive) {
       bar = `<div class="au-bidbar"><i class="${cls}" style="width:${(ratio * 100).toFixed(1)}%"></i>` +
         (typeof est === "number" ? `<span class="est">估 ${est}</span>` : "") +
         `<span class="val">${won ? "★ " : ""}${bid ?? 0}</span></div>`;
-    } else {
-      bar = `<div class="au-cell">${done ? '<span style="color:var(--grn)">● 已出价</span>' : '<span style="color:var(--dim)">○ 沉思中</span>'}</div>`;
     }
+    if (bidding) bar += `<div style="color:var(--${done ? "grn" : "dim"})">${progress}</div>`;
     return `<div class="au-row${won ? " win" : ""}${done ? " in" : ""}">
       <div class="nm"><b>${s}号</b> ${esc(names[s] ?? "")}</div>
       <div class="au-cell lab">余额 ${bal[String(s)] ?? 0}</div>
-      ${bar}
+      <div class="au-cell">${bar}</div>
       <div class="au-cell ${n > 0 ? "pos" : n < 0 ? "neg" : ""}">${n > 0 ? "+" : ""}${n}</div>
     </div>`;
   }).join("");
@@ -4543,16 +4545,24 @@ function renderAuction(v, box, interactive) {
         .join("")}</div>`
     : "";
 
+  let personal = "";
+  if (mine !== null) {
+    let note = "得标净收益 = 估值 − 出价";
+    if (typeof submitted === "number") note = (submitted === 0 ? "已放弃本件" : `本件已出价 <b>${submitted}</b>`) + "，等待揭晓";
+    personal = v.private.my_balance === 0
+      ? "余额已用完，剩余拍品自动放弃。你仍可观战并参与最终排名。"
+      : `你的估值 <b>${mine}</b> · ${note}`;
+  }
   let html = `<div class="au-stage">
     <div class="au-lot">
       <span class="au-lotno">LOT ${String(v.round).padStart(2, "0")} / ${String(p.total_rounds ?? "?").padStart(2, "0")}</span>
       <div class="eyebrow" style="font-size:9px;letter-spacing:.32em;color:var(--dim)">第 ${v.round}/${p.total_rounds ?? "?"} 件 · ${phaseName(v.phase)}</div>
       <div class="au-name">${esc(p.lot ?? "")}</div>
-      <div class="kv" style="color:var(--dim);font-size:11px">密封竞价 · 最高价得标并支付自己的出价 · 估值区间 ${(p.estimate_range ?? {}).min ?? "?"}–${(p.estimate_range ?? {}).max ?? "?"}</div>
+      <div class="kv" style="color:var(--dim);font-size:11px">密封竞价 · 最高价得标并按出价付款 · 同价时座位号小者优先 · 估值区间 ${(p.estimate_range ?? {}).min ?? "?"}–${(p.estimate_range ?? {}).max ?? "?"}</div>
     </div>
-    <div class="au-thead"><span>席位</span><span>余额</span><span>出价 / 估值</span><span style="text-align:right">净收</span></div>
+    <div class="au-thead"><span>席位</span><span>余额</span><span>${cur ? (bidding ? "上件出价 / 估值" : "末件出价 / 估值") : "本件状态"}</span><span style="text-align:right">净收</span></div>
     <div class="au-rows">${rows}</div>
-    ${mine !== null ? `<div class="au-mine">你的估值 <b>${mine}</b> —— 只有你看得见。出价越接近它赢面越大，但赚得越少。</div>` : ""}
+    ${personal ? `<div class="au-mine">${personal}</div>` : ""}
     ${histHtml}
   </div>`;
   if (interactive) renderTurnForm(v, box, html);
@@ -4998,7 +5008,9 @@ const GAME_META = {
         const net = v.private.my_net ?? 0;
         return [["我的余额", v.private.my_balance], ["我的净收", net >= 0 ? `+${net}` : net]];
       }
-      return [["已出价", `${(v.public.submitted_seats ?? []).length}/${(v.public.seats ?? []).length}`], ["估值上限", (v.public.estimate_range ?? {}).max ?? "—"]];
+      const bidders = (v.public.seats ?? []).filter(s => v.public.balance?.[s] > 0).length;
+      return [v.phase === "finished" ? ["结算", "已完成"] : ["已出价", `${(v.public.submitted_seats ?? []).length}/${bidders}`],
+        ["估值上限", (v.public.estimate_range ?? {}).max ?? "—"]];
     },
   },
   turtle_soup: {
@@ -5558,10 +5570,12 @@ function renderActions(v, box) {
       ` <button class="btn" onclick="act({type:'bid',qty:+$('#bid-qty').value,face:+$('#bid-face').value})">叫价</button>` +
       `${types.includes("challenge") ? ` <button class="btn ghost" onclick="act({type:'challenge'})">质疑！</button>` : ""}</div>`;
   } else if (v.game === "auction") {
-    const cap = v.public.balance[v.you.seat];
-    html = `<div class="arow"><label>出价 <input id="au-bid" type="number" min="0" max="${cap}" style="width:90px" placeholder="0–${cap}"></label>
-      <button class="btn" onclick="act({type:'bid',amount:$('#au-bid').valueAsNumber},${v.turn})">出价</button>
-      <button class="btn ghost" onclick="act({type:'pass'},${v.turn})">放弃本件</button></div>`;
+    const cap = Number(v.public.balance[v.you.seat]);
+    html = `<div class="arow"><label>出价 <input id="au-bid" type="number" inputmode="numeric" min="0" max="${cap}" style="width:90px" placeholder="0–${cap}"
+        oninput="previewAuctionBid(this,${Number(v.private?.my_estimate)})"></label>
+      <button id="au-submit" class="btn" disabled onclick="act({type:'bid',amount:$('#au-bid').valueAsNumber},${v.turn})">出价</button>
+      <button class="btn ghost" onclick="act({type:'pass'},${v.turn})">放弃本件</button></div>
+      <output for="au-bid" id="au-preview" class="kv"></output>`;
   } else if (v.game === "blackjack") {
     html = `<div class="arow"><button class="btn" onclick="act({type:'hit'},${v.turn})">要牌</button>
       <button class="btn ghost" onclick="act({type:'stand'},${v.turn})">停牌</button></div>`;
@@ -5621,6 +5635,16 @@ function renderActions(v, box) {
       `<span class="dlab">双方提交后一起揭晓，得分见上方收益表</span></div>`;
   }
   box.innerHTML = html || `<div class="kv">…</div>`;
+}
+
+function previewAuctionBid(input, estimate) {
+  const bid = input.valueAsNumber, balance = Number(input.max);
+  const valid = Number.isInteger(bid) && bid >= 0 && bid <= balance;
+  $("#au-submit").disabled = !valid;
+  const preview = $("#au-preview");
+  if (!valid) preview.textContent = input.value ? `请输入 0 到 ${balance} 的整数` : "";
+  else if (bid === 0) preview.textContent = "出价 0 等同放弃本件";
+  else preview.textContent = `若得标，净收益 ${estimate - bid}，余额 ${balance - bid}`;
 }
 
 const cmdEl = $("#cmd");

@@ -32,6 +32,8 @@ async function files(t) {
   };
 }
 
+const shippedIds = ["gomoku", "dilemma", "auction"];
+
 test("the compatibility catalog has the original order, bots and local leaderboards", async () => {
   const catalog = await loadCatalog();
   assert.deepEqual(catalog.map(p => p.game.meta.id), [
@@ -40,10 +42,11 @@ test("the compatibility catalog has the original order, bots and local leaderboa
   ]);
   for (const p of catalog) {
     assert.equal(p.records, "ranked");
-    if (["gomoku", "dilemma"].includes(p.game.meta.id)) {
+    if (shippedIds.includes(p.game.meta.id)) {
       assert.equal(p.source, "installed");
       assert.ok(isInstalled(p.game));
-      assert.match(p.rulesId, /^(?:gomoku|dilemma)@1\.0\.0:[0-9a-f]{64}$/);
+      assert.equal(p.rulesId.split("@")[0], p.game.meta.id);
+      assert.match(p.rulesId, /@1\.0\.0:[0-9a-f]{64}$/);
     } else {
       assert.equal(p.rulesId, p.game.meta.id);
     }
@@ -52,7 +55,7 @@ test("the compatibility catalog has the original order, bots and local leaderboa
   assert.throws(() => houseBotsFor("unknown", 1), /No house bot/);
 });
 
-for (const id of ["gomoku", "dilemma"]) {
+for (const id of shippedIds) {
   test(`${id} uses the same isolated package by ID and by file, with station-local settings`, async t => {
     const f = await files(t);
     const [shipped] = await f.load([{ id, records: "replay" }]);
