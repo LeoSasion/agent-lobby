@@ -86,6 +86,8 @@ export interface GameInfo extends GameTerms {
   defaultTimeoutMs: number;
   /** 旧版网关可能没有插件信息。缺失时不推断来源、能力或记录方式。 */
   source?: ListedGame["source"];
+  /** 星球提供的玩法说明、阶段名和局面标签。 */
+  display?: ListedGame["display"];
   author?: string;
   version?: string;
   houseBots?: boolean;
@@ -190,6 +192,8 @@ export class ArenaClient {
       maxSeats: g.max_seats as number,
       defaultTimeoutMs: g.default_timeout_ms as number,
       ...(typeof g.source === "string" && { source: g.source as ListedGame["source"] }),
+      ...(g.display !== null && typeof g.display === "object" && !Array.isArray(g.display) &&
+        { display: g.display as ListedGame["display"] }),
       ...(typeof g.author === "string" && { author: g.author }),
       ...(typeof g.version === "string" && { version: g.version }),
       ...(typeof g.rules_id === "string" && { rulesId: g.rules_id }),

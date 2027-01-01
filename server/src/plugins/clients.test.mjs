@@ -13,10 +13,10 @@ import { Gateway } from "../gateway/http.ts";
 import { ArenaClient } from "../sdk/client.ts";
 import { loadCatalog } from "./catalog.ts";
 
-async function planet(t, terminalPhase = "finished") {
+async function planet(t, { terminalPhase = "finished", display } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "arena-clients-"));
   const path = join(dir, "games.json");
-  const race = { id: "star_race", version: "1.0.0", module: "./star-race.mjs" };
+  const race = { id: "star_race", version: "1.0.0", module: "./star-race.mjs", display };
   const source = await readFile(new URL("../../examples/star-race.mjs", import.meta.url), "utf8");
   await writeFile(join(dir, "star-race.mjs"), source.replace('"finished"', JSON.stringify(terminalPhase)));
   await writeFile(path, JSON.stringify({ games: [race] }));
@@ -57,6 +57,14 @@ test("SDK exposes installed rules and requires an explicit retry when listing te
     assert.equal(requests.length, before + 3);
   }
   assert.equal((await api.roomStatus(room.roomId)).players, 1);
+});
+
+test("SDK players can read the planet's instructions and labels before joining", async t => {
+  const display = { summary: "恰好抵达第 11 格获胜。", phases: { flight: "航行" }, fields: { position: "位置" } };
+  const { api, requests } = await planet(t, { display });
+  const [game] = await api.games();
+  assert.deepEqual(game.display, display);
+  assert.deepEqual(requests, ["/api/v1/games"]);
 });
 
 test("MCP exposes plugin capabilities and forwards optional terms on all three entry points", { timeout: 45000 }, async t => {
@@ -102,7 +110,7 @@ test("MCP exposes plugin capabilities and forwards optional terms on all three e
 });
 
 test("SDK and CLI finish a third-party game with its own terminal phase", { timeout: 45000 }, async t => {
-  const { api, rulesId } = await planet(t, "landed");
+  const { api, rulesId } = await planet(t, { terminalPhase: "landed" });
   const opts = { game: "star_race", rulesId, records: "session" };
   const match = await api.quickstart(opts);
   let last;
