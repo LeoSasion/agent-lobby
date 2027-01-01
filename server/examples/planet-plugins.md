@@ -22,6 +22,24 @@ npm run demo:planet
 | 星港接力 | [独立开发者示例](star-race.mjs) | 临时对局 | 本次运行内可以复盘，重启后没有该局记录 |
 | 黑白棋 | 随服务端提供的内置插件 | 保留回放 | 正常退出重启后可读近期对局，本局不计排名 |
 
+## 独立接入示例《暗号采光》
+
+2 至 3 人先各自暗选一种颜色，再同时采光 5 轮。每轮红、蓝、金三色随机分配 2、3、5 分，所有人都能看到光值。独占一种颜色就拿到它的分数，撞色的玩家本轮都得 0 分。独占自己的暗号色再得 2 分暗分。每轮收齐动作才公开选择，暗号和暗分到终局才向其他人揭晓。总分最高者获胜，同分并列，全员同分为平局。超时会按席位与轮次轮换选色，陪练机器人的策略可以预测。
+
+开发者用 `pack:game` 交付[规则文件](prism-signal/prism_signal.mjs)、[复验清单](prism-signal/games.json)和[验收报告](prism-signal/verification.json)。站方在装好依赖的 `server/` 目录运行以下命令，先按报告复验，再用[独立的星球清单](prism-planet.json)启动。原示例星球的上架列表不变。
+
+```sh
+npm run check:games -- examples/prism-signal/games.json
+npm run verify:game -- examples/prism-signal/games.json prism_signal --seed 42 --seats 3
+npm run check:games -- examples/prism-planet.json
+mkdir -p ../data/prism-demo
+ARENA_GAME_CATALOG=examples/prism-planet.json ARENA_DATA_FILE=../data/prism-demo/arena-state.json PORT=8788 npm start
+```
+
+打开[测试星球](http://localhost:8788)，在「开一桌」与陪练对局，或在「房间」邀请两位朋友开三人局。该清单只上架《暗号采光》，保留回放，不计入本地排名。
+
+可用三人局核对结算。前三席分别暗选红、蓝、金，前四轮都按红、红、金出手，最后一轮按红、蓝、蓝出手。3 号第一，1 号第二，2 号第三。两位落败者的 `scores` 都是 0，实际总分与名次见 `placements`。重启后仍可在对局与回放接口读到原始名次。缺少名次的旧存档只能按胜负分推算。
+
 ## 安装包的运行边界
 
 内置游戏沿用原有执行方式。清单中带 `module` 的游戏由独立进程执行。启动检查、每一场对局和每一次逐步回放都使用新的进程。即使游戏 ID 相同，两个房间也不共享模块变量。检查成功后，网关保留已经核对摘要的文件内容。替换磁盘文件不会改变正在提供的规则版本。
@@ -59,7 +77,7 @@ PORT=8788 npm start
 - 内置游戏只需提供 `id`，可用名称见 [builtins.ts](../src/plugins/builtins.ts)。独立包还须提供以 `./` 开头的单文件 `.mjs` 路径和与包相同的 `version`。同一目录中的 ID 唯一，内置 ID 保留。
 - 可选 `sha256` 固定入口文件的原始字节。请对照作者通过可信渠道提供的值。换行、注释等变化也会改变摘要。普通与签名房间目录只传递房间和入局信息，不从远端取回或安装代码。
 - `warmup` 默认关闭。打开时游戏需要提供 `createBot`，网关启动后安排临时表演局。
-- 可选 `display.summary`、`display.fields` 与 `display.phases` 为通用网页提供简短说明、局面字段名和阶段名。只使用纯文本。更改显示文字不会改变规则标识。
+- 可选 `display.summary`、`display.fields` 与 `display.phases` 为通用网页提供简短说明、局面字段名和阶段名。只使用纯文本。简单对象的每个键都有 `display.fields` 标签时，网页逐项显示标签和值，如「红光 5」。缺少标签或包含嵌套结构时保留 JSON。更改显示文字不会改变规则标识。
 
 ### 对局记录
 

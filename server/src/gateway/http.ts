@@ -428,6 +428,7 @@ export class Gateway {
       .slice(-100) // 最多保留 100 场（含中止快照），最老的挤出
       .map((rm) => {
         const finished = rm.match.isFinished();
+        const result = finished && !rm.aborted ? rm.match.currentResult() : null;
         return {
           match_id: rm.match.id,
           game: rm.gameId,
@@ -442,7 +443,9 @@ export class Gateway {
           // 把恢复壳（恒报 false）排除在下次落盘之外，历史每重启一代即静默丢失一代（复利丢失）。
           // 现随元数据一并落盘全量事件与终局比分；rawEvents 已被 RestoredMatch 覆写为透传持久化事件
           events: rm.match.rawEvents(),
-          scores: finished ? (rm.match.currentResult()?.scores ?? null) : null,
+          scores: result?.scores ?? null,
+          // 胜负分相同的席位仍可能有不同名次，只保留已公开的结算字段。
+          placements: result?.placements.map(({ seat, rank, note }) => ({ seat, rank, note })),
         };
       });
     for (const r of records) this.knownMatchIds.add(r.match_id);
@@ -526,7 +529,7 @@ export class Gateway {
         agents?: Record<string, LocalAgent>;
         network?: NetworkState;
         agentNames?: Record<string, string>;
-        matches?: {
+        matches?: (SavedOutcome & {
           match_id: string;
           game: string;
           rules_id?: string;
@@ -534,12 +537,7 @@ export class Gateway {
           started_at: number;
           headline: string | null;
           seats: Record<string, string>;
-          /** r9：旧状态文件无此二字段（undefined → 空事件回放壳，仅列表展示） */
-          events?: MatchEvent[];
-          scores?: Record<string, number> | null;
-          /** r15：落盘时对局仍在飞（30s 滚动/SIGTERM 快照）→ 以中止态恢复 */
-          aborted?: boolean;
-        }[];
+        })[];
         /** r15：曾持久化过的对局 id（含被 100 场窗口挤出的）——旧文件无此字段 */
         known_ids?: string[];
       };
@@ -577,7 +575,7 @@ export class Gateway {
               seatAgents.set(Number(s), a);
             }
             this.matches.set(m.match_id, {
-              match: new RestoredMatch(m.match_id, { events: m.events, scores: m.scores, aborted: m.aborted === true }),
+              match: new RestoredMatch(m.match_id, m),
               gameId: m.game,
               rulesId: m.rules_id ?? m.game,
               records: m.records ?? "ranked",
@@ -2525,6 +2523,26 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
   });
 }
 
+type SavedOutcome = {
+  events?: MatchEvent[];
+  scores?: Record<string, number> | null;
+  placements?: MatchResult["placements"];
+  aborted?: boolean;
+};
+
+function restoredPlacements(rows: SavedOutcome["placements"], scores: MatchResult["scores"]) {
+  const seats = Object.keys(scores);
+  if (Array.isArray(rows) && rows.length === seats.length &&
+      rows.every(p => Number.isInteger(p?.seat) && Object.hasOwn(scores, p.seat) &&
+        Number.isInteger(p.rank) && p.rank >= 1 && p.rank <= seats.length &&
+        (p.note === undefined || typeof p.note === "string")) &&
+      new Set(rows.map(p => p.seat)).size === seats.length) {
+    return rows.map(({ seat, rank, note }) => ({ seat, rank, note }));
+  }
+  // 旧存档没有名次，仍可在不执行任何游戏代码的情况下读取比分。
+  return placementsFromScores(scores, "由终局比分推算（恢复壳无运行态）");
+}
+
 /** 从持久化恢复的对局壳（无游戏状态，仅提供 id / isFinished / 持久化事件回放 / 终局比分）。
  *  r9 自查修复：此前 isFinished() 继承自 Match 私有字段（仅 run()/fail() 置 true），恢复壳从不 run
  *  → 恒报 false，且 persistState 的 isFinished 过滤把恢复壳排除在下次落盘外——历史每重启丢一代。
@@ -2536,10 +2554,7 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
 class RestoredMatch extends Match {
   private readonly restoredEvents: readonly MatchEvent[];
 
-  constructor(
-    id: string,
-    persisted?: { events?: MatchEvent[]; scores?: Record<string, number> | null; aborted?: boolean },
-  ) {
+  constructor(id: string, persisted?: SavedOutcome) {
     super({
       id,
       game: {
@@ -2575,8 +2590,7 @@ class RestoredMatch extends Match {
       this.result = {
         matchId: id,
         scores,
-        // 精细名次依赖原始局面，只有原版规则仍上架时才能经 /replay/step 重建。
-        placements: placementsFromScores(scores, "由终局比分推算（恢复壳无运行态）"),
+        placements: restoredPlacements(persisted?.placements, scores),
         events: this.restoredEvents,
         gameEvents: [],
       };

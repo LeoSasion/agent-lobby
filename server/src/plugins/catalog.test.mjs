@@ -86,7 +86,7 @@ test("reject escaped symlinks and invalid or unpinned code, validate hooks befor
 });
 
 async function withGateway(f, games, check) {
-  const catalog = await f.load(games);
+  const catalog = typeof games === "string" ? await loadCatalog(games) : await f.load(games);
   const gw = new Gateway(f.state, { catalog });
   await gw.ready;
   const server = createServer((req, res) => gw.handle(req, res).catch(e => gw.failErr(res, e)));
@@ -232,6 +232,65 @@ test("restored views agree with the final replay and filter history by seat", as
     assert.deepEqual(seat.history.filter(e => e.type.endsWith("_note")).map(e => e.type), ["pilot_note"]);
     const rows = (await api("/leaderboard/star_race")).leaderboard;
     assert.equal(rows.find(r => r.agent === player.agent_id).name, "旅人");
+  });
+});
+
+test("prism_signal keeps marks private and preserves distinct losing ranks after delisting", async t => {
+  const f = await files(t);
+  const manifest = fileURLToPath(new URL("../../examples/prism-planet.json", import.meta.url));
+  let path, result;
+  await withGateway(f, manifest, async (gw, api) => {
+    const host = await api("/lobby/rooms", 201, { game: "prism_signal", seats: 3, timeout_ms: 90000 });
+    const room = "/lobby/rooms/" + host.room_id;
+    const players = [host, await api(room + "/join", 200, {}), await api(room + "/join", 200, {})];
+    const seats = await Promise.all(players.map(p => api(room, 200, undefined, { "x-room-token": p.join_token })));
+    const tokens = seats.map(p => ({ "x-seat-token": p.seat_token }));
+    path = "/matches/" + seats[0].match_id;
+    // Seat 3 collects alone four times, seat 1 once. The ranking is independent of the draw.
+    const moves = [
+      ["mark_red", "mark_blue", "mark_gold"],
+      ...Array(4).fill(["pick_red", "pick_red", "pick_gold"]),
+      ["pick_red", "pick_blue", "pick_blue"],
+    ];
+    let turn;
+    for (const actions of moves) {
+      const until = Date.now() + 10000;
+      for (;;) {
+        const view = await api(path + "/view", 200, undefined, tokens[0]);
+        if (view.you.active && view.turn !== turn) { turn = view.turn; break; }
+        assert.ok(Date.now() < until, "next turn did not start");
+        await delay(10);
+      }
+      for (const [i, type] of actions.entries()) {
+        await api(path + "/actions", 200, { turn, action: { type } }, tokens[i]);
+      }
+    }
+    await settled(gw, seats[0].match_id);
+    const replay = await api(path + "/replay");
+    assert.ok(!replay.events.some(e => e.type === "acted"));
+    const first = replay.events.find(e => e.type === "light_collected");
+    const step = path + "/replay/step?to=" + first.seq;
+    const observer = (await api(step)).view;
+    assert.deepEqual(observer.private, {});
+    assert.ok(!("signals" in observer.public || "bonus" in observer.public || "totals" in observer.public));
+    const third = (await api(step + "&seat=3", 200, undefined, tokens[2])).view;
+    assert.deepEqual(third.private, { signal: "金", bonus: 2 });
+    assert.deepEqual(third.public, observer.public);
+    result = replay.result;
+    assert.deepEqual(result.scores, { 1: 0, 2: 0, 3: 1 });
+    assert.deepEqual(result.placements.map(p => [p.seat, p.rank]), [[3, 1], [1, 2], [2, 3]]);
+  });
+  await withGateway(f, [], async (_, api) => {
+    assert.deepEqual((await api(path + "/view")).result, result);
+    assert.deepEqual((await api(path + "/replay")).result, result);
+  });
+  const snapshot = JSON.parse(await readFile(f.state, "utf8"));
+  delete snapshot.matches[0].placements; // older gateways saved only the win/loss scores
+  await writeFile(f.state, JSON.stringify(snapshot));
+  await withGateway(f, [], async (_, api) => {
+    const legacy = (await api(path + "/replay")).result;
+    assert.deepEqual(legacy.scores, result.scores);
+    assert.deepEqual(legacy.placements.map(p => p.rank), [1, 2, 2]);
   });
 });
 

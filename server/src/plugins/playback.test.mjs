@@ -12,6 +12,21 @@ function section(start, end) {
   assert.ok(i > 0 && j > i, "missing browser control " + start);
   return html.slice(i, j);
 }
+test("plugin tables label simple fields and distinguish win/loss scores from point totals", () => {
+  const c = { esc: value => String(value).replaceAll("<", "&lt;") };
+  runInNewContext(section("const displayLabel =", "const noGames =") +
+    section("function pluginState(", "function renderPlugin("), c);
+  const labels = { red: "红光", blue: "蓝光" };
+  assert.equal(c.displayValue({ red: 5, blue: 2 }, labels), "红光  5\n蓝光  2");
+  for (const value of [{ red: 5, gold: 3 }, { red: { blue: 2 } }, [1, 2]]) {
+    assert.equal(c.displayValue(value, labels), JSON.stringify(value));
+  }
+  assert.match(c.pluginState("局面", { lights: { red: "<5" } }, labels), /红光  &lt;5/);
+  assert.match(c.pluginResult({ scores: { 1: 1, 2: 0 } }), /本局胜负.*1号.*胜.*2号.*负/);
+  assert.match(c.pluginResult({ scores: { 1: 0.5, 2: 0.5 } }), /本局胜负.*平.*平/);
+  assert.match(c.pluginResult({ scores: { 1: 10, 2: 1 } }), /各席得分.*10.*2号.*1/);
+});
+
 const controls = [
   section("const matchFailed =", "/** r45 观战标题"),
   section("function readTable(", "window.gotoMatch ="),

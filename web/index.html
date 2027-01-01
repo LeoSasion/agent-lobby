@@ -1831,9 +1831,16 @@ const ranked = (g) => g.records === "ranked" || g.records === undefined; // 兼�
 const gameTerms = (g) => ({ rules_id: g.rules_id, records: g.records });
 const canQuickStart = (g) => g.house_bots !== false || g.min_seats === 1;
 const displayLabel = (labels, key) => labels && Object.hasOwn(labels, key) ? labels[key] : key;
-function displayValue(value) {
+function displayValue(value, labels) {
   if (value === null) return "—";
   if (typeof value === "boolean") return value ? "是" : "否";
+  // 仅为站方已逐项命名的简单表格展开标签。保留无标签、数组及嵌套数据的原始含义。
+  if (labels && typeof value === "object" && !Array.isArray(value)) {
+    const rows = Object.entries(value);
+    if (rows.length && rows.every(([k, v]) => Object.hasOwn(labels, k) && (v === null || typeof v !== "object"))) {
+      return rows.map(([k, v]) => labels[k] + "  " + displayValue(v)).join("\n");
+    }
+  }
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 const noGames = "本站暂未上架游戏";
@@ -3247,7 +3254,8 @@ function miniStageInner(m, v) {
   }
   if (m.game !== "othello") {
     const rows = Object.entries(pub).slice(0, 3);
-    return `<div class="mn-chain">${rows.map(([k, val]) => `<span class="ell">${esc(displayLabel(listing(m.game)?.display?.fields, k))} · ${esc(displayValue(val))}</span>`).join("") || "等待公开局面"}</div>`;
+    const labels = listing(m.game)?.display?.fields;
+    return `<div class="mn-chain">${rows.map(([k, val]) => `<span class="ell">${esc(displayLabel(labels, k))} · ${esc(displayValue(val, labels))}</span>`).join("") || "等待公开局面"}</div>`;
   }
   const board = pub.board ?? [];
   const cells = Array.from({ length: 64 }, (_, i) => `<span class="cell ${board[i] === 1 ? "b" : board[i] === 2 ? "w" : ""}"></span>`).join("");
@@ -5103,7 +5111,15 @@ function pluginState(title, data, labels) {
   const fields = Object.entries(data ?? {});
   if (!fields.length) return "";
   return `<div class="eyebrow">${esc(title)}</div><dl class="plugin-state">` +
-    fields.map(([k, value]) => `<div><dt>${esc(displayLabel(labels, k))}</dt><dd>${esc(displayValue(value))}</dd></div>`).join("") + "</dl>";
+    fields.map(([k, value]) => `<div><dt>${esc(displayLabel(labels, k))}</dt><dd>${esc(displayValue(value, labels))}</dd></div>`).join("") + "</dl>";
+}
+function pluginResult(result) {
+  if (!result?.scores) return "";
+  const rows = Object.entries(result.scores);
+  const tied = rows.every(([, score]) => score === 0.5);
+  const decisive = rows.some(([, score]) => score === 1) && rows.every(([, score]) => score === 0 || score === 1);
+  const values = rows.map(([seat, score]) => [seat + "号", tied ? "平" : decisive ? (score ? "胜" : "负") : score]);
+  return pluginState(tied || decisive ? "本局胜负" : "各席得分", Object.fromEntries(values));
 }
 function renderPlugin(v, box, interactive) {
   if (!box.querySelector(".plugin-view")) {
@@ -5119,7 +5135,7 @@ function renderPlugin(v, box, interactive) {
     (display?.summary ? `<p class="plugin-summary">${esc(display.summary)}</p>` : "") +
     pluginState("公开局面", v.public, display?.fields) +
     (seat ? pluginState(`${v.you.seat} 号席位私有信息`, v.private, display?.fields) : "") +
-    (finished ? pluginState("各席得分", v.result?.scores) : "");
+    (finished ? pluginResult(v.result) : "");
 
   // 轮询时单独更新局面，同一回合保留输入框、选区和焦点。
   const panel = box.querySelector(".plugin-actions");

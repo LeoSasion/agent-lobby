@@ -1,0 +1,10 @@
+{
+  "games": [
+    {
+      "id": "prism_signal",
+      "module": "./prism_signal.mjs",
+      "version": "1.0.0",
+      "sha256": "9fb5381048f65cc2c875057f061fd9f5f67defc94996cf5bf052ce4e922bc102"
+    }
+  ]
+}

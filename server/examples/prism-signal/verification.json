@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "id": "prism_signal",
+  "rules_id": "prism_signal@1.0.0:9fb5381048f65cc2c875057f061fd9f5f67defc94996cf5bf052ce4e922bc102",
+  "seed": 42,
+  "seats": 3,
+  "trials": [
+    {
+      "ok": true,
+      "mode": "defaults",
+      "actions": 18,
+      "timeouts": 18,
+      "events": 51,
+      "views": 4
+    },
+    {
+      "ok": true,
+      "mode": "bots",
+      "actions": 18,
+      "timeouts": 0,
+      "events": 33,
+      "views": 4
+    }
+  ]
+}
