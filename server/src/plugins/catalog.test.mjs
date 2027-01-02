@@ -45,8 +45,9 @@ test("the compatibility catalog has the original order, bots and local leaderboa
     if (shippedIds.includes(p.game.meta.id)) {
       assert.equal(p.source, "installed");
       assert.ok(isInstalled(p.game));
-      assert.equal(p.rulesId.split("@")[0], p.game.meta.id);
-      assert.match(p.rulesId, /@1\.0\.0:[0-9a-f]{64}$/);
+      const [versioned, digest] = p.rulesId.split(":");
+      assert.equal(versioned, `${p.game.meta.id}@${p.version}`);
+      assert.match(digest, /^[0-9a-f]{64}$/);
     } else {
       assert.equal(p.rulesId, p.game.meta.id);
     }

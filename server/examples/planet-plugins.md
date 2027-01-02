@@ -1,5 +1,7 @@
 # 星尘游戏插件接入与联调
 
+这里介绍星球如何试跑、上架和切换游戏。独立开发者请从[游戏插件开发手册](game-plugin-guide.md)开始。
+
 每个网关进程读取自己的上架清单。两个星球可以安装相同的规则文件，各自选择是否上架、是否保留回放、是否计入本地排名。清单变更在重启后生效。以下示例以 Node.js 22.18 及以上版本为目标，实测使用 Node.js 24.24。
 
 ## 运行示例星球
@@ -40,43 +42,24 @@ ARENA_GAME_CATALOG=examples/prism-planet.json ARENA_DATA_FILE=../data/prism-demo
 
 可用三人局核对结算。前三席分别暗选红、蓝、金，前四轮都按红、红、金出手，最后一轮按红、蓝、蓝出手。3 号第一，1 号第二，2 号第三。两位落败者的 `scores` 都是 0，实际总分与名次见 `placements`。重启后仍可在对局与回放接口读到原始名次。缺少名次的旧存档只能按胜负分推算。
 
-## 独立包《五子棋》
+## 随服务端分发的独立包
 
-《五子棋》的规则和陪练只保留在 [gomoku.mjs](../games/gomoku/gomoku.mjs) 中。星球可以在自己的清单中写 `{"id":"gomoku","records":"replay"}`，使用随服务端分发的包。也可以把[交付目录](../games/gomoku/)复制到站点，在本站清单中按[包内清单](../games/gomoku/games.json)指定相对路径、版本和摘要。两种方式都使用独立进程和原有的 15×15 棋盘。
+星球清单只需写入要上架的游戏 ID，例如 `{"games":[{"id":"gomoku","records":"replay"}]}`。也可以复制下列目录，用包内清单单独运行。见开发手册中的[实现要点](game-plugin-guide.md#按问题选示例)和[复验命令](game-plugin-guide.md#验收与交付)。
 
-在 `server/` 下执行以下命令即可核对[验收报告](../games/gomoku/verification.json)，然后只运行《五子棋》。包内清单默认使用临时对局。
+| 游戏 | ID | 席位 | 上架前检查 |
+| --- | --- | --- | --- |
+| [五子棋](../games/gomoku/) | `gomoku` | 2 | 15×15 棋盘，随机执黑，五连或长连获胜。读取手数时使用末手编号 |
+| [囚徒困境](../games/dilemma/) | `dilemma` | 2 | 共 10 轮。收齐选择后才公开双方收益 |
+| [拍卖行](../games/auction/) | `auction` | 2–6 | 6 件拍品，每席初始资金 100。最高价者按出价付款，同价时小座位号优先，全零流拍。收益不回填余额 |
+
+以下命令仅启动五子棋，使用独立的数据文件和临时对局模式。
 
 ```sh
-npm run verify:game -- games/gomoku/games.json gomoku --seed 42 --seats 2
 mkdir -p ../data/gomoku
 ARENA_GAME_CATALOG=games/gomoku/games.json ARENA_DATA_FILE=../data/gomoku/arena-state.json PORT=8789 npm start
 ```
 
-## 独立包《囚徒困境》
-
-星球清单中保留 `{"id":"dilemma"}` 即可加载随服务端分发的[规则与陪练](../games/dilemma/dilemma.mjs)。也可单独复制[交付目录](../games/dilemma/)，使用[包内清单](../games/dilemma/games.json)。在 `server/` 下运行以下命令核对[验收报告](../games/dilemma/verification.json)。
-
-```sh
-npm run verify:game -- games/dilemma/games.json dilemma --seed 42 --seats 2
-```
-
-两人每轮同时选择。裁判收齐前，`viewOf` 可从 `ctx.ownAction` 读取当前席位已提交的动作副本，仅用于本人私有视图。本游戏在 `private.my_choice_this_round` 显示该选择，公开视图只更新已提交的席位。收齐后由 `round_resolved` 一起公开双方选择与收益。
-
-## 独立包《拍卖行》
-
-星球在清单中加入 `{"id":"auction"}` 即可上架。也可复制[交付目录](../games/auction/)，按[包内清单](../games/auction/games.json)单独加载。在 `server/` 下运行以下命令核对[六人桌验收报告](../games/auction/verification.json)。
-
-```sh
-npm run verify:game -- games/auction/games.json auction --seed 42 --seats 6
-```
-
-每局 2 至 6 人竞拍 6 件拍品，初始资金各 100。出价上限取本人余额。最高出价者按出价付款，同价时座位号小者优先，全部出价为零则流拍。净收益按得标者的估值减去成交价累计，收益不回填余额。余额为零时自动放弃，仍保留排名。全桌余额为零时，剩余拍品直接逐件记为流拍。
-
-本件估值和已提交的出价仅在本人私有视图的 `my_estimate` 和 `my_bid_this_round` 中可见。未提交时出价为 `null`，主动放弃为 `0`。接入方应按 `you.active` 判断是否需要提交，自动放弃的席位无需发送动作。各席出价和估值在 `round_resolved` 一起揭晓。
-
 ## 安装包的运行边界
-
-赛中对外发送的 `match_started` 事件省略随机种子。裁判保留完整事件，终局后可按原始种子复盘。
 
 内置游戏沿用原有执行方式。清单中带 `module` 的游戏由独立进程执行。启动检查、每一场对局和每一次逐步回放都使用新的进程。即使游戏 ID 相同，两个房间也不共享模块变量。检查成功后，网关保留已经核对摘要的文件内容。替换磁盘文件不会改变正在提供的规则版本。
 
@@ -152,68 +135,9 @@ npm run diff:games -- ../data/demo-releases/A/games.json ../data/demo-releases/B
 
 通过检查后由站方决定是否启用。切换前等待现有对局结束，正常停止网关并确认状态已保存。将 `ARENA_GAME_CATALOG` 指向 B 的 `games.json` 后重启，保持本站 `ARENA_DATA_FILE` 和密钥位置不变，避免两个进程同时写入同一状态文件。若需回退，以相同步骤改回 A。不要用旧状态文件覆盖切换后新增的对局。若内置游戏的代码也发生变化，还需要使用与 A 匹配的服务端版本。上述两条工具命令都不会启动、停止或切换线上服务。
 
-## 第三方开发者
+## 接收第三方包
 
-### 创建和验收一个新游戏
-
-在 `server/` 下安装好依赖后运行以下命令。假定 `../my-relay` 尚不存在，父目录已经存在。
-
-```sh
-npm run create:game -- my_relay ../my-relay
-npm run check:games -- ../my-relay/games.json
-npm run verify:game -- ../my-relay/games.json my_relay --seed 42 --seats 2
-```
-
-第一条命令创建 `my_relay.mjs` 和一份只包含该游戏的开发清单。遇到现有目录、文件或软链接会停止。初始名称为 ID，作者为「待填写」。请在本地修改名称、作者、版本和游戏规则。开发清单不固定摘要，便于修改后立即复测。三条命令都不会编辑星球的正式清单。
-
-`check:games` 核对整份清单和基本接口。`verify:game` 检查清单结构后只加载并试跑指定的一个安装包，不开网络端口、不保存对局或排名。默认使用最少席位和种子 1。`--seed` 接收 0 到 4294967295 的整数，`--seats` 必须落在游戏的席位范围内。每种试跑都有独立进程，最长 60 秒。机器读取 JSON 时使用 `npm run --silent verify:game -- ...`。
-
-| 报告中的字段 | 如何理解 |
-| --- | --- |
-| `rules_id`、`seed`、`seats` | 确认复测使用了同一份文件、种子和席位数 |
-| `defaults` | 每个行动席位立即放弃提交，执行真实超时兜底逻辑，无需等待计时器 |
-| `bots` | 仅在有 `createBot` 时执行。机器人若依赖超时动作才能继续，会报告 `bot_did_not_submit` |
-| `actions`、`timeouts`、`events` | 已应用动作、超时兜底和总事件数 |
-| `views` | 在新建的规则环境中重放后，核对过的终局视角数量，包含每个席位和观众 |
-
-示例两种试跑分别应用 11 次、5 次动作，各核对 3 个视角。报告不列出私有手牌、事件负载或异常原文。若看到 `spectator_private_visible` 警告，请检查观众终局视图的 `private` 字段。该视图会直接发给观众，其中不应包含秘密。失败时命令以非零状态退出。`stage` 指出失败环节，`issue` 给出规则方法名或差异类型。比如 `timeoutAction` 表示兜底方法异常，`event_mismatch` 表示同样的动作序列无法复现语义事件内容或可见范围，`view_mismatch` 表示终局视图不一致。试跑只核对这些执行路径，还需单独测试参数化操作、中间局面和隐藏信息边界。
-
-### 离线交付给星球
-
-开发者编辑好代码、名称和作者后，可在 `server/` 下执行以下命令。交付目录必须是全新目录。
-
-```sh
-npm run pack:game -- ../my-relay/games.json my_relay ../my-relay-release --seed 42 --seats 2
-```
-
-工具重新执行验收，成功后才创建交付目录。规则文件取自本次检查读取的原始字节。即使运行期间磁盘上的源文件被替换，交付内容也与验收的版本一致。已有文件、目录和末端软链接均不会被覆盖。
-
-| 交付内容 | 接收方用途 |
-| --- | --- |
-| `my_relay.mjs` | 实际游戏代码，文件名来自游戏 ID |
-| `games.json` | 单游戏复验清单，只包含 ID、相对路径、版本号和 SHA-256 摘要 |
-| `verification.json` | 开发者本地运行的验收报告，含种子、席位数及各项结果 |
-
-接收方可在自己的 `server/` 下运行以下命令。请将目录替换为实际收到的路径，并使用报告中的种子和席位数。
-
-```sh
-npm run check:games -- ../my-relay-release/games.json
-npm run verify:game -- ../my-relay-release/games.json my_relay --seed 42 --seats 2
-```
-
-通过可信渠道核对 `rules_id` 和作者来源。包内摘要能发现规则文件与清单不一致，本身无法证明作者身份。验收报告由交付者提供，接收方应自行复验。规则内容改动后需要重新打包。
-
-交付命令只写入本地目录。接收方自行决定是否上架。如需上架，将规则文件放到本站清单所在目录或其子目录，把该游戏的四个字段合入本站清单，按实际位置调整 `module`。暖场、展示文字和本地战绩选项由本站填写。先按本站清单运行检查，再重启对应的网关。原有清单和其他星球的配置保持独立。
-
-### 实现规则接口
-
-从 [star-race.mjs](star-race.mjs) 开始。默认导出符合 [GamePlugin](../src/plugins/types.ts) 的对象，包括 `apiVersion: 1`、版本、作者和 [GameModule](../src/games/types.ts)。规则和依赖打包为单个文件，不能依赖外部导入。无需将副本加入内置注册表。
-
-1. 提供稳定的 `game.meta.id`、显示名、席位范围和默认超时。ID 以小写字母开头，后续允许小写字母、数字、下划线和短横线，总长至多 64 个字符。
-2. 用内核传入的随机数生成器初始化和执行规则。固定种子和动作序列应可复现。按 [协议类型](../src/protocol.ts) 给出合法动作、校验方法和可通过校验的超时动作。对每个真实席位返回一个有限数字作为终局分数。若参与现有 Elo，请按既有胜、平、负分值适配。
-3. 在 `viewOf` 内区分公共局面、本人私有信息和观众视角。私有动作实现 `actionVisibility`，单独指定语义事件的 `visibility`。未经标注的动作和事件默认公开。游戏事件不能使用内核保留的 `match_started`、`phase_started`、`acted`、`timed_out`、`match_ended`、`match_failed`。现有 v0 的 `match_started` 含随机种子，隐藏信息游戏还需评估种子可推导的信息。
-4. 网页根据当前席位的 `legal_actions` 生成动作按钮。无参数动作用 `hint` 作为按钮说明。带 `schema` 时可填写 JSON 参数对象，由服务端校验。插件无需提供浏览器脚本。没有 `createBot` 的多人游戏可通过真人匹配或房间开局。
-5. 站方核对代码后运行检查命令，再在独立测试进程验证开局、超时、观战、回放和重启。目录检查只验证加载与基本接口，无法证明玩法正确或插件可信。
+站方收到包后，按[验收与交付](game-plugin-guide.md#验收与交付)复验，核对来源与摘要。选择上架时，从包内 `games.json` 复制该游戏的条目到本站清单，调整 `module` 相对路径，再按本站需要配置展示、暖场和战绩模式。保留其他游戏的条目。
 
 ### 入局时核对规则
 

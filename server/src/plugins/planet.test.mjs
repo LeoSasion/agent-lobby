@@ -194,6 +194,11 @@ test("dilemma confirms a pending move only to its author, then reveals each pair
     for (let i = 0; i < 10; i++) {
       const first = i % 2, second = 1 - first;
       const before = await view(first);
+      if (i === 1) {
+        const stale = await api(path + "/actions", { turn: before.turn - 1,
+          action: { type: "move", choice: "betray" } }, 422, headers[first]);
+        assert.equal(stale.code, "STALE_VIEW");
+      }
       assert.equal(before.private.my_choice_this_round, null);
       assert.equal(before.you.active, true);
       const pair = [i % 2 ? "betray" : "cooperate", i % 4 < 2 ? "cooperate" : "betray"];
@@ -217,6 +222,7 @@ test("dilemma confirms a pending move only to its author, then reveals each pair
     assert.equal(replay.events.some(e => e.type === "acted"), false);
     const rounds = replay.events.filter(e => e.type === "round_resolved");
     assert.deepEqual(rounds.map(e => e.data.choices), history);
+    assert.deepEqual(rounds.slice(0, 4).map(e => e.data.pattern), ["CC", "DC", "CD", "DD"]);
     const { view: next } = await api(path + "/replay/step?to=" + rounds[0].seq);
     assert.equal(next.round, 2);
     assert.deepEqual(next.public.submitted_seats, []);

@@ -1,7 +1,7 @@
 {
   "ok": true,
   "id": "dilemma",
-  "rules_id": "dilemma@1.0.0:fc38b5f065e608eb6673c8a561425d0fb39590308aa54542a137e8d3260d376a",
+  "rules_id": "dilemma@1.0.1:b9f1a5591aa9a3c3eaeecde3d9355f5d1a101ac4700d319fe97f4615a6a0eec6",
   "seed": 42,
   "seats": 2,
   "trials": [

@@ -44,7 +44,6 @@ const WW_GAMES = 50;
 const DICE_GAMES = 30;
 const OTHELLO_GAMES = 20;
 const HOLDEM_GAMES = 40;
-const DILEMMA_GAMES = 30;
 const UC_GAMES = 30;
 
 /** 百分比格式化：分母为 0 时给 "—" 而不是 NaN（排障工具最不该在异常时输出 NaN） */
@@ -195,36 +194,37 @@ const holdemMax = Math.max(holdemWins["1"], holdemWins["2"], holdemWins["3"]);
 if (holdemMax > HOLDEM_GAMES * 0.55) console.log("  ⚠️ 某风格显著占优（>55%）");
 else console.log("  ✓ 风格差异在合理范围");
 
-// —— 囚徒困境：合作率与「背叛是否被惩罚」 ——
-// 设计意图：TFT 先合作再模仿对手上轮行动，AllD 每轮都背叛 ⇒ 单方背叛（CD）只可能出现在第 1 轮。
-// 若 CD 分布在多轮，说明 TFT 的报复逻辑坏了 —— 这是本段唯一真能失败的不变量。
-console.log("\n[囚徒困境·迭代] 2 席 bot 对 bot（30 局）");
+// 固定策略用同一种子互换席位。重复相同的决策序列不能增加独立样本。
+async function playPair(game: GameModule<unknown>, bot: (index: number) => SeatDriver, a: number, b: number) {
+  const pair = [];
+  for (const order of [[a, b], [b, a]]) {
+    const drivers = order.map(index => bot(index));
+    const { events } = await createMatch({ game, drivers, seed: 42, timeoutMs: 4000 }).run();
+    const won = events.find(e => e.type === "game_won")?.data;
+    if (!won || events.some(e => e.type === "timed_out")) {
+      console.log(`  ⚠️ ${game.meta.name} 出现超时或未结算，跳过本局`);
+      continue;
+    }
+    pair.push({ order, events, won });
+  }
+  return pair;
+}
+
+console.log("\n[囚徒困境·迭代] 一报还一报与永久背叛互换席位");
 const { game: dilemma, createBot: dilemmaBot } = await openSandbox(
   await readFile(new URL("../games/dilemma/dilemma.mjs", import.meta.url), "utf8"),
 );
 if (!dilemmaBot) throw new Error("囚徒困境缺少陪练");
-const dilemmaEvents = await runBatch("总计", dilemma, () => [dilemmaBot(0), dilemmaBot(4)], DILEMMA_GAMES);
-let dCC = 0, dDD = 0, dCD = 0, dLateCD = 0;
-let dSeat1 = 0, dSeat2 = 0, dDraw = 0;
-for (const { events: evs } of dilemmaEvents) {
-  for (const e of evs) {
-    if (e.type !== "round_resolved") continue;
-    const d = e.data as { pattern?: string; round?: number };
-    if (d.pattern === "CC") dCC++;
-    else if (d.pattern === "DD") dDD++;
-    else if (d.pattern === "CD") { dCD++; if ((d.round ?? 0) > 1) dLateCD++; }
+for (const { order, events, won } of await playPair(dilemma, dilemmaBot, 0, 4)) {
+  const patterns = events.filter(e => e.type === "round_resolved").map(e => e.data.pattern);
+  const winner = won.winner;
+  const betrayer = order.indexOf(4) + 1;
+  const first = betrayer === 1 ? "DC" : "CD";
+  console.log(`  永久背叛在 ${betrayer} 号席，胜者 ${winner}，各轮 ${patterns.join(" ")}`);
+  if (patterns.length !== 10 || patterns[0] !== first || patterns.slice(1).some(p => p !== "DD") || winner !== betrayer) {
+    console.log("  ⚠️ 请核对席位顺序、首轮后的报复策略和收益结算");
   }
-  const w = (evs.find((e) => e.type === "game_won")?.data as { winner?: unknown } | undefined)?.winner;
-  if (w === 1) dSeat1++;
-  else if (w === 2) dSeat2++;
-  else dDraw++;
 }
-const dRounds = dCC + dDD + dCD;
-console.log(`  回合构成: 双合作 ${pct(dCC, dRounds)} · 双背叛 ${pct(dDD, dRounds)} · 单方背叛 ${pct(dCD, dRounds)}`);
-console.log(`  胜负: 1号(一报还一报)=${dSeat1} · 2号(永久背叛)=${dSeat2} · 平=${dDraw}`);
-if (dLateCD > 0) console.log(`  ⚠️ 第 2 轮后仍出现单方背叛 ${dLateCD} 次 —— TFT 报复逻辑失效`);
-else console.log("  ✓ 单方背叛仅出现在首轮（背叛被有效惩罚）");
-if (dSeat2 === 0) console.log("  ⚠️ 永久背叛未能占优 —— 收益结算可能反了");
 
 // —— 谁是卧底：卧底 vs 平民胜率 ——
 console.log("\n[谁是卧底] 6 席 bot 对 bot（30 局）");
@@ -328,39 +328,16 @@ if (soupHostWin + soupGuesserWin < TURTLE_GAMES) console.log(`  ⚠️ ${TURTLE_
 else if (soupHostWin === TURTLE_GAMES) console.log("  ⚠️ 主持人全胜——规则 bot 无法语义推理，属预期；真人对局会显著不同");
 else console.log("  ✓ 流程正确（bot 局主持人偏强属能力上限，非失衡）");
 
-// —— 五子棋：先手（黑）优势与对局长度 ——
-// 判读要点：五子棋黑棋理论上有先手优势（专业规则要靠禁手/交换来平衡）。
-// 我们只做基础规则，所以黑胜率高于 50% 是**预期**；超过 70% 才说明先手碾压，
-// 那时才需要考虑交换开局（swap）之类的平衡机制。
-console.log("\n[五子棋] 2 席 bot 对 bot（20 局）");
-const GOMOKU_GAMES = 20;
+// 五子棋只在分配黑白时使用随机数。交换席位就能覆盖这对陪练的两种先后手。
+console.log("\n[五子棋] 两种陪练各执黑一次");
 const gomoku = await loadCatalogEntry(fileURLToPath(new URL("../games/gomoku/games.json", import.meta.url)), "gomoku");
 if (!gomoku?.createBot) throw new Error("五子棋安装包未提供陪练");
-const { game: gomokuGame, createBot: gomokuBot } = gomoku;
-const gomokuEvents = await runBatch("总计", gomokuGame, () =>
-  [gomokuBot(0), gomokuBot(1)],
-  GOMOKU_GAMES,
-);
-let gmBlack = 0;
-let gmWhite = 0;
-let gmDraw = 0;
-let gmMoves = 0;
-for (const { events: evs } of gomokuEvents) {
-  const won = evs.find((e) => e.type === "game_won");
-  if (!won) continue;
-  const d = won.data as { winner?: unknown; color?: string; moves?: number };
-  if (d.winner === "draw") gmDraw++;
-  else if (d.color === "black") gmBlack++;
-  else if (d.color === "white") gmWhite++;
-  gmMoves += d.moves ?? 0;
+for (const { order, events, won } of await playPair(gomoku.game, gomoku.createBot, 0, 1)) {
+  const black = Number(events.find(e => e.type === "color_assigned")?.data.black);
+  const result = won.winner === "draw" ? "和棋" : won.color === "black" ? "黑胜" : "白胜";
+  console.log(`  ${order[black - 1] === 0 ? "沉稳" : "进攻"}执黑，${won.moves} 手，${result}`);
 }
-const gmTotal = gmBlack + gmWhite + gmDraw;
-console.log(`  黑胜 ${gmBlack} · 白胜 ${gmWhite} · 平 ${gmDraw}`);
-console.log(`  黑胜率: ${pct(gmBlack, gmTotal)}（基础规则下 >50% 属预期）· 平均 ${(gmMoves / Math.max(1, gmTotal)).toFixed(1)} 手`);
-const gmBlackRate = gmTotal > 0 ? gmBlack / gmTotal : 0;
-if (gmBlackRate > 0.7) console.log("  ⚠️ 黑棋碾压（>70%）——需要交换开局等平衡机制");
-else if (gmTotal < GOMOKU_GAMES) console.log(`  ⚠️ ${GOMOKU_GAMES - gmTotal} 局未走到终局`);
-else console.log("  ✓ 先手优势在可接受范围");
+console.log("  仅反映这对固定策略的先后手表现，不能推算玩家胜率。");
 
 // —— 斗兽棋：和棋率与僵局 ——
 // 判读要点：**规则 bot 在斗兽棋里极易僵持**——双方都怕交换，又都不肯让出中央通道，

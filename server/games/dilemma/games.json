@@ -3,8 +3,8 @@
     {
       "id": "dilemma",
       "module": "./dilemma.mjs",
-      "version": "1.0.0",
-      "sha256": "fc38b5f065e608eb6673c8a561425d0fb39590308aa54542a137e8d3260d376a"
+      "version": "1.0.1",
+      "sha256": "b9f1a5591aa9a3c3eaeecde3d9355f5d1a101ac4700d319fe97f4615a6a0eec6"
     }
   ]
 }

@@ -3092,8 +3092,7 @@ function viewStats(m, v) {
       stats: [["提问", `${pub.asks_used ?? 0}/${pub.max_asks ?? "?"}`], ["猜测", `${pub.guesses_used ?? 0}/${pub.max_guesses ?? "?"}`], ["事件", "…"]] };
   }
   if (m.game === "gomoku") {
-    const moves = pub.moves ?? [];
-    return { meta: `<b>2 席</b> · 第 ${moves.length} 手 · 连五为胜`,
+    return { meta: `<b>2 席</b> · 已下 ${pub.last_move?.n ?? 0} 手 · 连五为胜`,
       dotLab: "执子", dots: [true, true],
       stats: [["黑", `${pub.black ?? "?"} 号`], ["白", `${pub.white ?? "?"} 号`], ["事件", "…"]] };
   }
@@ -3239,7 +3238,7 @@ function miniStageInner(m, v) {
       const hot = last && last.r * 15 + last.c === i ? " hot" : "";
       return `<i class="${cls}${hot}"></i>`;
     }).join("");
-    return `<div class="mn-g15">${cells}</div><div class="mn-side"><div class="big">${(pub.moves ?? []).length}</div><div class="sub">手数 · 五子棋</div></div>`;
+    return `<div class="mn-g15">${cells}</div><div class="mn-side"><div class="big">${last?.n ?? 0}</div><div class="sub">手数 · 五子棋</div></div>`;
   }
   if (m.game === "jungle_chess") {
     const board = pub.board ?? [], last = pub.last_move?.to;
@@ -4649,7 +4648,7 @@ function renderGomoku(v, box, interactive) {
       const isLast = last && last.r === r && last.c === c;
       const isWin = winSet.has(i);
       const canPlay = myTurn && (cell === null || cell === undefined);
-      cells += `<div class="gc ${canPlay ? "legal" : ""} ${isLast ? "last" : ""} ${isWin ? "win" : ""}"${canPlay ? ` onclick="act({type:'place',r:${r},c:${c}})"` : ""}>${
+      cells += `<div class="gc ${canPlay ? "legal" : ""} ${isLast ? "last" : ""} ${isWin ? "win" : ""}"${canPlay ? ` aria-label="第${r + 1}行第${c + 1}列" onclick="act({type:'place',r:${r},c:${c}},${v.turn})"` : ""}>${
         stars.has(i) ? '<span class="gstar"></span>' : ""
       }${typeof cell === "number" ? `<span class="stone ${cell === p.black ? "b" : "w"}"></span>` : ""}</div>`;
     }
@@ -4666,7 +4665,7 @@ function renderGomoku(v, box, interactive) {
 
   let html = `<div class="gmk-bar">
       <div class="gmk-p b${blackOn ? " on" : ""}"><span class="gmk-seal">黑</span><span class="who"><b>${p.black}号</b>${esc(names[p.black] ?? "")}${myColor === "b" ? " · 我" : ""}</span></div>
-      <div class="gmk-total"><b>${(p.moves ?? []).length}</b>手数</div>
+      <div class="gmk-total"><b>${last?.n ?? 0}</b>手数</div>
       <div class="gmk-p w${whiteOn ? " on" : ""}"><span class="gmk-seal">白</span><span class="who"><b>${p.white}号</b>${esc(names[p.white] ?? "")}${myColor === "w" ? " · 我" : ""}</span></div>
     </div>
     <div class="gmk">${cells}</div>
@@ -4989,11 +4988,7 @@ const GAME_META = {
   dilemma: {
     idx: "05", name: "囚徒困境·迭代",
     sub: (v) => `第 ${v.public.round ?? "?"}/${v.public.total_rounds ?? "?"} 轮 · 同时选择`,
-    kv: (v) => {
-      const t = v.public.totals ?? {};
-      const [a, b] = Object.keys(t);
-      return [["1号总分", t[a] ?? "—"], ["2号总分", t[b] ?? "—"]];
-    },
+    kv: (v, interactive) => dilemmaOrder(v, interactive).seats.map(s => [s + "号总分", v.public.totals?.[s] ?? "—"]),
   },
   undercover: {
     idx: "06", name: "谁是卧底",
@@ -5020,7 +5015,7 @@ const GAME_META = {
   },
   gomoku: {
     idx: "09", name: "五子棋",
-    sub: (v) => `15×15 · 连五为胜 · 第 ${(v.public.moves ?? []).length} 手`,
+    sub: (v) => `15×15 · 连五为胜 · 已下 ${v.public.last_move?.n ?? 0} 手`,
     kv: (v) => [["执黑", `${v.public.black ?? "?"} 号`], ["执白", `${v.public.white ?? "?"} 号`]],
   },
   jungle_chess: {
@@ -5067,12 +5062,12 @@ const GAME_META = {
   },
 };
 
-function gameHeadHTML(v) {
+function gameHeadHTML(v, interactive) {
   const m = GAME_META[v.game];
   if (!m) return "";
   const live = v.phase !== "finished";
   let kv = [];
-  try { kv = (m.kv ? m.kv(v) : []).slice(0, 2); } catch { kv = []; }
+  try { kv = (m.kv ? m.kv(v, interactive) : []).slice(0, 2); } catch { kv = []; }
   let sub = "";
   try { sub = m.sub ? m.sub(v) : ""; } catch { sub = ""; }
   const ms = typeof v.ms_remaining === "number" ? Math.max(0, Math.min(3_600_000, v.ms_remaining)) : null;
@@ -5220,7 +5215,7 @@ function renderGame(v, box, interactive) {
   else renderPlugin(v, box, interactive);
   // 统一头部：在所有渲染器写完之后「插到最前面」——用 insertAdjacentHTML 而不是
   // 重排 innerHTML，这样 input/textarea 的当前值与已绑定的事件都不会被打断。
-  box.insertAdjacentHTML("afterbegin", gameHeadHTML(v));
+  box.insertAdjacentHTML("afterbegin", gameHeadHTML(v, interactive));
   a11yButtons(box);
   box.dataset.game = v.game;
   if (entering) box.firstElementChild?.classList.add("enter");
@@ -5242,29 +5237,35 @@ function cardHTML(c) {
   return `<span class="pcard ${red ? "red" : ""}" data-c="${rank}${SUITS[suit]}"><span class="pip">${SUITS[suit]}</span></span>`;
 }
 
+// 顶部比分和收益表用同一顺序。局内本人在左，观战和复盘按座位排列。
+function dilemmaOrder(v, interactive) {
+  const seats = v.public.seats ?? [1, 2];
+  const mine = interactive && seats.includes(v.you?.seat);
+  return { mine, seats: mine && v.you.seat === seats[1] ? [seats[1], seats[0]] : seats };
+}
+
 function renderDilemma(v, box, interactive) {
   /* r24 对决长桌：双席对峙 + 收益矩阵（上轮琥珀高亮）+ 轮次轨迹带（合作磷光/背叛琥珀红） */
   const p = v.public;
   const names = seatNames(interactive ? PEVS : MEVS);
-  const seats = p.seats ?? [];
+  const { seats, mine } = dilemmaOrder(v, interactive);
+  const [row, column] = mine ? ["我", "对手"] : seats.map(s => s + "号");
   const hist = p.history ?? [];
   const totals = p.totals ?? {};
   const pm = p.payoff_matrix ?? { T: 5, R: 3, P: 1, S: 0 };
   const last = hist[hist.length - 1] ?? null;
   const sub = (p.submitted_seats ?? []);
-  const myChoice = v.private && v.private.my_choice_this_round ? v.private.my_choice_this_round : null;
+  const myChoice = mine && v.private?.my_choice_this_round;
   const choiceCount = hist.length * seats.length;
   const coopCount = hist.reduce((n, h) => n + seats.filter((s) => h.choices?.[String(s)] === "cooperate").length, 0);
-  const coopRate = choiceCount ? Math.round((coopCount / choiceCount) * 100) : 0;
+  const coopRate = choiceCount ? Math.round((coopCount / choiceCount) * 100) + "%" : "—";
   const scoreDiff = (totals[seats[0]] ?? 0) - (totals[seats[1]] ?? 0);
-  const series = seats.map(() => []);
-  const running = seats.map(() => 0);
-  for (const h of hist) seats.forEach((s, i) => { running[i] += h.payoff?.[String(s)] ?? 0; series[i].push(running[i]); });
+  const series = seats.map(s => hist.map(h => h.totals[s]));
   const seriesMax = Math.max(1, ...series.flat());
   const sx = (i) => hist.length <= 1 ? 150 : 8 + (i / (hist.length - 1)) * 284;
   const sy = (v) => 52 - (v / seriesMax) * 44;
   const spark = hist.length >= 2
-    ? `<div class="dm-spark-wrap"><div class="dm-spark-head"><span>累计收益走势</span><span>磷光=1号 · 琥珀=2号</span></div><svg class="dm-spark" viewBox="0 0 300 56" preserveAspectRatio="none" role="img" aria-label="双方累计收益走势">
+    ? `<div class="dm-spark-wrap"><div class="dm-spark-head"><span>累计收益走势</span><span>磷光=${row} · 琥珀=${column}</span></div><svg class="dm-spark" viewBox="0 0 300 56" preserveAspectRatio="none" role="img" aria-label="双方累计收益走势">
         <line x1="0" y1="52" x2="300" y2="52" stroke="rgba(255,255,255,.08)" stroke-width="1"/>
         ${seats.map((s, i) => `<polyline fill="none" stroke="${i === 0 ? "#45d98e" : "#d9b13f"}" stroke-width="1.5" vector-effect="non-scaling-stroke" points="${series[i].map((v, k) => `${sx(k).toFixed(1)},${sy(v).toFixed(1)}`).join(" ")}"/>`).join("")}
       </svg></div>`
@@ -5273,21 +5274,21 @@ function renderDilemma(v, box, interactive) {
   const duel = seats.map((s) => {
     const done = sub.includes(s) || (hist.length >= v.round && v.phase === "finished");
     return `<div class="dm-seat">
-      <div class="nm"><b>${s}号</b> ${esc(names[s] ?? "")}</div>
+      <div class="nm"><b>${s}号${mine && s === v.you.seat ? " · 我" : ""}</b> ${esc(names[s] ?? "")}</div>
       <div class="score num">${totals[s] ?? 0}</div>
       <div class="st">${v.phase === "finished" ? "终局" : done ? '<span style="color:var(--grn)">● 已出手</span>' : '<span style="color:var(--dim)">○ 思考中</span>'}</div>
     </div>`;
   }).join(`<div class="dm-vs">对<br>决</div>`);
 
-  /* 收益矩阵：行=1号选择，列=2号选择；上轮格子高亮 */
+  /* 收益矩阵：行对应左侧玩家，列对应右侧玩家；上轮格子高亮 */
   const cell = (r1, r2, val) => {
     const hot = last && (last.choices[String(seats[0])] ?? "") === r1 && (last.choices[String(seats[1])] ?? "") === r2;
     return `<div class="mx ${hot ? "hot" : ""}"><b>${val[0]}</b><i>${val[1]}</i></div>`;
   };
   const matrix = `<div class="dm-matrix">
-    <div class="mx-h"></div><div class="mx-h">2号 合作</div><div class="mx-h">2号 背叛</div>
-    <div class="mx-h">1号 合作</div>${cell("cooperate", "cooperate", [pm.R, pm.R])}${cell("cooperate", "betray", [pm.S, pm.T])}
-    <div class="mx-h">1号 背叛</div>${cell("betray", "cooperate", [pm.T, pm.S])}${cell("betray", "betray", [pm.P, pm.P])}
+    <div class="mx-h"></div><div class="mx-h">${column} 合作</div><div class="mx-h">${column} 背叛</div>
+    <div class="mx-h">${row} 合作</div>${cell("cooperate", "cooperate", [pm.R, pm.R])}${cell("cooperate", "betray", [pm.S, pm.T])}
+    <div class="mx-h">${row} 背叛</div>${cell("betray", "cooperate", [pm.T, pm.S])}${cell("betray", "betray", [pm.P, pm.P])}
   </div>`;
 
   /* 轮次轨迹带：每轮徽章对（C 磷光 / D 琥珀红）+ 当轮得分 */
@@ -5306,22 +5307,18 @@ function renderDilemma(v, box, interactive) {
   let html = `<div class="dm-stage">
     <div class="dm-duel">${duel}</div>
     <div class="dm-index">
-      <span>合作率<b>${coopRate}%</b></span>
+      <span>合作率<b>${coopRate}</b></span>
       <span>背叛选择<b>${choiceCount - coopCount}</b></span>
-      <span>当前分差<b>${scoreDiff > 0 ? "+" : ""}${scoreDiff}</b></span>
+      <span>${row}的分差<b>${scoreDiff > 0 ? "+" : ""}${scoreDiff}</b></span>
     </div>
-    <div class="kv" style="text-align:center;color:var(--dim);font-size:10.5px;margin:0 0 10px">第 ${v.round}/${p.total_rounds ?? "?"} 轮 · ${phaseName(v.phase)} · T${pm.T}/R${pm.R}/P${pm.P}/S${pm.S}</div>
+    <div class="kv" style="text-align:center;color:var(--dim);font-size:10.5px;margin:0 0 10px">第 ${v.round}/${p.total_rounds ?? "?"} 轮 · ${phaseName(v.phase)} · 得分顺序为${row}、${column}</div>
     ${matrix}
     ${spark}
     <div class="dm-track-wrap"><div class="eyebrow" style="letter-spacing:.3em;font-size:9px;color:var(--dim)">轮 次 轨 迹</div>${track}</div>
   </div>`;
   if (myChoice) html += `<div class="priv-row"><span class="lab">本轮已提交</span><span class="dm-b ${myChoice === "betray" ? "bt" : "cp"}" style="font-size:12px">${myChoice === "betray" ? "背叛" : "合作"}</span><span class="kv" style="color:var(--dim)">等待对手与结算揭晓</span></div>`;
-  if (interactive) {
-    box.innerHTML = html + `<div class="act-area"></div>`;
-    renderActions(v, box.querySelector(".act-area"));
-  } else {
-    box.innerHTML = html;
-  }
+  if (interactive) renderTurnForm(v, box, html);
+  else box.innerHTML = html;
 }
 
 function renderHoldem(v, box, interactive) {
@@ -5630,8 +5627,8 @@ function renderActions(v, box) {
   } else if (v.game === "dilemma") {
     const move = v.legal_actions.find((a) => a.type === "move");
     if (move) html += `<div class="arow"><span class="dlab">本轮抉择</span>` +
-      `<button class="btn" style="border-color:var(--grn)" onclick="act({type:'move',choice:'cooperate'})">合 作</button>` +
-      `<button class="btn ghost" style="border-color:var(--amb);color:var(--amb)" onclick="act({type:'move',choice:'betray'})">背 叛</button>` +
+      `<button class="btn" style="border-color:var(--grn)" onclick="act({type:'move',choice:'cooperate'},${v.turn})">合 作</button>` +
+      `<button class="btn ghost" style="border-color:var(--amb);color:var(--amb)" onclick="act({type:'move',choice:'betray'},${v.turn})">背 叛</button>` +
       `<span class="dlab">双方提交后一起揭晓，得分见上方收益表</span></div>`;
   }
   box.innerHTML = html || `<div class="kv">…</div>`;

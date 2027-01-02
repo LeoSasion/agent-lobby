@@ -90,6 +90,31 @@ test("refreshing the board keeps the active form until the decision changes", ()
   assert.notEqual(box.lastElementChild, form);
 });
 
+test("board moves and simultaneous choices send the turn that produced their controls", () => {
+  const c = { esc: String, PEVS: [], MEVS: [], seatNames: () => ({}), phaseName: String };
+  runInNewContext(section("function renderGomoku(", "/* r37") +
+    section("const GAME_META =", "/* r47") +
+    section("function dilemmaOrder(", "function renderHoldem(") +
+    section("function renderTurnForm(", "const cmdEl ="), c);
+  const panel = { dataset: {} };
+  const box = { lastElementChild: panel, querySelector: () => panel };
+  const view = { turn: 7, round: 1, phase: "playing", you: { seat: 2, active: true }, legal_actions: [{ type: "move" }] };
+  c.renderGomoku({ ...view, game: "gomoku", public: { black: 2, white: 1, board: Array(225).fill(null) } }, box, true);
+  assert.equal((box.innerHTML.match(/type:'place',r:\d+,c:\d+},7\)/g) ?? []).length, 225);
+  const round = { round: 1, choices: { 1: "cooperate", 2: "betray" }, payoff: { 1: 0, 2: 5 }, totals: { 1: 0, 2: 5 } };
+  const duel = { ...view, game: "dilemma", round: 2, public: { seats: [1, 2], totals: round.totals, history: [round] } };
+  c.renderDilemma(duel, box, true);
+  assert.match(c.gameHeadHTML(duel, true), /2号总分<\/i><b>5.*1号总分<\/i><b>0/);
+  assert.match(panel.innerHTML, /choice:'cooperate'},7\)/);
+  assert.match(panel.innerHTML, /choice:'betray'},7\)/);
+  assert.match(box.innerHTML, /我的分差<b>\+5/);
+  assert.match(box.innerHTML, /mx hot"><b>5<\/b><i>0/);
+  c.renderDilemma(duel, box, false);
+  assert.match(c.gameHeadHTML(duel, false), /1号总分<\/i><b>0.*2号总分<\/i><b>5/);
+  assert.match(box.innerHTML, /1号的分差<b>-5/);
+  assert.match(box.innerHTML, /mx hot"><b>0<\/b><i>5/);
+});
+
 test("auction previews personal profit and cash separately before submitting", () => {
   const submit = {}, preview = {};
   const c = { $: selector => selector === "#au-submit" ? submit : preview };

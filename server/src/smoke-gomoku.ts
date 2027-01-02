@@ -117,10 +117,28 @@ const guarded = (index: number): SeatDriver => {
 const mk = () => createMatch({ game: g, drivers: [guarded(0), guarded(1)], seed: 5, timeoutMs: 4000 });
 const runA = await mk().run();
 const runB = await mk().run();
-check("bot 对局零拒绝", rejects === 0, `拒绝 ${rejects} 次 · ${runA.events.filter((e) => e.type === "placed").length} 手`);
+check("bot 对局零拒绝、零超时", rejects === 0 && !runA.events.some(e => e.type === "timed_out"), `拒绝 ${rejects} 次 · ${runA.events.filter((e) => e.type === "placed").length} 手`);
 const sig = (evs: typeof runA.events) => JSON.stringify(evs.filter(e => e.type === "placed").map(e => e.data));
 check("同 seed 的每手落子一致", sig(runA.events) === sig(runB.events), "");
 check("bot 局能走到终局", runA.events.some((e) => e.type === "game_won"), "");
+
+// 对角与纵向每两格换色，横向逐格换色，填满后恰好 113 黑、112 白。
+const drawRng = RNG();
+let draw = g.init([1, 2], drawRng);
+const cells = Array.from({ length: S * S }, (_, i) => i);
+const halves = [0, 1].map(side => cells.filter(i => ((Math.floor(i / S) + 2 * (i % S)) % 4 < 2 ? 0 : 1) === side));
+for (let i = 0; i < cells.length; i++) {
+  const idx = halves[i % 2][Math.floor(i / 2)];
+  const [seat] = g.activeSeats(draw);
+  const move = { type: "place", r: Math.floor(idx / S), c: idx % S };
+  if (!g.validate(draw, seat, move).ok) throw new Error(`满盘测试第 ${i + 1} 手非法`);
+  draw = g.apply(draw, seat, move, drawRng).state;
+}
+const full = g.viewOf(draw, "spectator").public;
+check("满盘和棋停在第 225 手", g.isTerminal(draw) && g.round(draw) === 225
+  && g.scores(draw)[1] === 0.5 && g.scores(draw)[2] === 0.5);
+check("手数取自最后一手，局面不重复携带完整棋谱",
+  (full.last_move as { n: number }).n === 225 && !("moves" in full));
 
 console.log(`\n=== 结果：${failed === 0 ? "全部通过" : failed + " 项失败"} ===`);
 if (failed > 0) process.exitCode = 1;

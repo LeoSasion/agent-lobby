@@ -39,7 +39,7 @@ const game = {
       white,
       board: new Array(BOARD_SIZE * BOARD_SIZE).fill(null),
       turn: black,
-      moves: [],
+      lastMove: null,
       phase: "playing",
       winner: null,
       winLine: null,
@@ -56,7 +56,8 @@ const game = {
   },
 
   round(s) {
-    return s.moves.length + 1;
+    const played = s.lastMove?.n ?? 0;
+    return s.phase === "finished" ? played : played + 1;
   },
 
   activeSeats(s) {
@@ -93,8 +94,8 @@ const game = {
     const { r, c } = action;
     const idx = r * BOARD_SIZE + c;
     s.board[idx] = seat;
-    const n = s.moves.length + 1;
-    s.moves.push({ seat, r, c, n });
+    const n = (s.lastMove?.n ?? 0) + 1;
+    s.lastMove = { seat, r, c, n };
     events.push({
       type: "placed",
       data: { seat, r, c, n, color: seat === s.black ? "black" : "white" },
@@ -111,19 +112,19 @@ const game = {
           winner: seat,
           color: seat === s.black ? "black" : "white",
           win_line: line,
-          moves: s.moves.length,
+          moves: n,
           reason: `${seat} 号连成 ${WIN_LEN} 子`,
         },
       });
       return { state: s, events };
     }
 
-    if (s.moves.length >= BOARD_SIZE * BOARD_SIZE) {
+    if (n >= BOARD_SIZE * BOARD_SIZE) {
       s.phase = "finished";
       s.winner = "draw";
       events.push({
         type: "game_won",
-        data: { winner: "draw", moves: s.moves.length, reason: "棋盘下满，无人成五" },
+        data: { winner: "draw", moves: n, reason: "棋盘下满，无人成五" },
       });
       return { state: s, events };
     }
@@ -141,8 +142,8 @@ const game = {
       white: s.white,
       turn: s.phase === "playing" ? s.turn : null,
       board: s.board,
-      moves: s.moves,
-      last_move: s.moves.length ? s.moves[s.moves.length - 1] : null,
+      // 完整棋谱由 placed 事件保存，视图只需要最后一手及其手数。
+      last_move: s.lastMove,
       win_line: s.winLine,
       submitted_seats: s.phase === "playing" ? [...(ctx?.submittedSeats ?? [])].sort((x, y) => x - y) : [],
     };
@@ -181,11 +182,11 @@ const game = {
   },
 };
 
-/** 假设 seat 落在 (r,c) 后，某方向的连子长度与两端开放数 */
-function lineInfo(board, r, c, dr, dc, seat) {
+/** 沿一个方向计算连子和两端空位，直接返回评分。 */
+function lineScore(board, r, c, dr, dc, seat) {
   let count = 1;
   let open = 0;
-  for (const sign of [1, -1]) {
+  for (let sign = -1; sign <= 1; sign += 2) {
     let rr = r + dr * sign;
     let cc = c + dc * sign;
     while (inBoard(rr, cc) && board[rr * BOARD_SIZE + cc] === seat) {
@@ -195,11 +196,7 @@ function lineInfo(board, r, c, dr, dc, seat) {
     }
     if (inBoard(rr, cc) && board[rr * BOARD_SIZE + cc] === null) open++;
   }
-  return { count, open };
-}
 
-/** 连子形态 → 分数（五连最高，活四次之，以此类推） */
-function shapeScore({ count, open }) {
   if (count >= WIN_LEN) return 1e9;
   if (count === 4) return open === 2 ? 1e6 : open === 1 ? 1e4 : 0;
   if (count === 3) return open === 2 ? 1e3 : open === 1 ? 1e2 : 0;
@@ -208,12 +205,10 @@ function shapeScore({ count, open }) {
 }
 
 /** 单点对我方的价值（四方向取最好的一向） */
-function pointScore(board, idx, seat) {
-  const r = Math.floor(idx / BOARD_SIZE);
-  const c = idx % BOARD_SIZE;
+function pointScore(board, r, c, seat) {
   let best = 0;
   for (const [dr, dc] of DIRS) {
-    const sc = shapeScore(lineInfo(board, r, c, dr, dc, seat));
+    const sc = lineScore(board, r, c, dr, dc, seat);
     if (sc > best) best = sc;
     if (best >= 1e9) break;
   }
@@ -230,37 +225,21 @@ function createGomokuBot(name, aggression = 0.9) {
         // 没有可靠盘面时别硬编码 (0,0)——交给引擎的合法超时兜底
         return;
       }
-      const empties = [];
-      for (let i = 0; i < board.length; i++) if (board[i] === null) empties.push(i);
-      if (empties.length === 0) return; // 棋盘已满：无合法落点，交给引擎终局判定
-
       const opp = board.find(v => typeof v === "number" && v !== me);
-
-      // 1) 立刻成五
-      for (const idx of empties) {
-        if (pointScore(board, idx, me) >= 1e9) {
-          submit({ type: "place", r: Math.floor(idx / BOARD_SIZE), c: idx % BOARD_SIZE });
-          return;
+      const center = Math.floor(BOARD_SIZE / 2);
+      let block = -1, bestIdx = -1, bestVal = -Infinity;
+      // 每个空点只评估一次。发现必堵点后仍要检查后续落点能否立即取胜。
+      for (let idx = 0; idx < board.length; idx++) {
+        if (board[idx] !== null) continue;
+        const r = Math.floor(idx / BOARD_SIZE), c = idx % BOARD_SIZE;
+        const mine = pointScore(board, r, c, me);
+        if (mine >= 1e9) return submit({ type: "place", r, c });
+        if (block !== -1) continue;
+        const theirs = opp === undefined ? 0 : pointScore(board, r, c, opp);
+        if (theirs >= 1e9) {
+          block = idx;
+          continue;
         }
-      }
-      // 2) 堵对手的五
-      if (typeof opp === "number") {
-        for (const idx of empties) {
-          if (pointScore(board, idx, opp) >= 1e9) {
-            submit({ type: "place", r: Math.floor(idx / BOARD_SIZE), c: idx % BOARD_SIZE });
-            return;
-          }
-        }
-      }
-      // 3) 综合评估：自己的潜力 + 对手在这个点的潜力（乘系数，稍偏进攻）
-      let bestIdx = empties[0];
-      let bestVal = -Infinity;
-      for (const idx of empties) {
-        const r = Math.floor(idx / BOARD_SIZE);
-        const c = idx % BOARD_SIZE;
-        const mine = pointScore(board, idx, me);
-        const theirs = typeof opp === "number" ? pointScore(board, idx, opp) : 0;
-        const center = Math.floor(BOARD_SIZE / 2);
         const bias = center - Math.max(Math.abs(r - center), Math.abs(c - center));
         const val = mine + theirs * aggression + bias;
         if (val > bestVal) {
@@ -268,7 +247,8 @@ function createGomokuBot(name, aggression = 0.9) {
           bestIdx = idx;
         }
       }
-      submit({ type: "place", r: Math.floor(bestIdx / BOARD_SIZE), c: bestIdx % BOARD_SIZE });
+      const pick = block !== -1 ? block : bestIdx;
+      if (pick !== -1) submit({ type: "place", r: Math.floor(pick / BOARD_SIZE), c: pick % BOARD_SIZE });
     },
   };
 }
@@ -277,7 +257,7 @@ const styles = [["沉稳", 0.7], ["进攻", 1.0], ["均衡", 0.9]];
 
 export default {
   apiVersion: 1,
-  version: "1.0.0",
+  version: "2.0.0",
   author: "agent-lobby",
   game,
   createBot(index) {

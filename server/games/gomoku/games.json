@@ -3,8 +3,8 @@
     {
       "id": "gomoku",
       "module": "./gomoku.mjs",
-      "version": "1.0.0",
-      "sha256": "dc2d64ba3283126e4a2113e7dbb46061326729c0b9406776f8b898b024b38316"
+      "version": "2.0.0",
+      "sha256": "c7ba9ebb58ed4fac05728df3b1c0f8171c8c9725e7ac75466a852c2ef032af27"
     }
   ]
 }

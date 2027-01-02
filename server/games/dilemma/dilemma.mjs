@@ -67,7 +67,7 @@ const game = {
       type: "round_resolved",
       data: {
         round: s.round, is_final: s.round === rounds,
-        pattern: ca === cb ? (ca === "cooperate" ? "CC" : "DD") : "CD",
+        pattern: (ca === "cooperate" ? "C" : "D") + (cb === "cooperate" ? "C" : "D"),
         ...record,
       },
     }];
@@ -89,13 +89,11 @@ const game = {
   viewOf(s, viewer, ctx) {
     // 实时提交暂存在裁判处。逐步回放按动作应用，第一手可暂存在 pending。
     const own = ctx?.ownAction?.choice ?? s.pending.get(viewer) ?? null;
-    // 第二手一落就结算。复盘帧在下一次 phase_started 前还会带着上一轮的两个席位。
-    const submitted = ctx?.submittedSeats ?? [];
     return {
       public: {
         round: s.round, total_rounds: rounds, phase: s.phase, seats: s.seats,
         totals: { ...s.totals }, history: s.history, payoff_matrix: { ...payoff },
-        submitted_seats: s.phase === "playing" && submitted.length === 1 ? [...submitted] : [],
+        submitted_seats: s.phase === "playing" ? [...(ctx?.submittedSeats ?? s.pending.keys())] : [],
       },
       private: s.seats.includes(viewer) ? { my_choice_this_round: own } : {},
     };
@@ -150,4 +148,4 @@ function createBot(index) {
   };
 }
 
-export default { apiVersion: 1, version: "1.0.0", author: "agent-lobby", game, createBot };
+export default { apiVersion: 1, version: "1.0.1", author: "agent-lobby", game, createBot };
